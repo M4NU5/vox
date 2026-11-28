@@ -181,18 +181,25 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
         })
         // Left-click toggles the popup. Right-click opens the menu above.
         .on_tray_icon_event(|tray, event| {
-            if let TrayIconEvent::Click {
-                button: MouseButton::Left,
-                button_state,
-                rect,
-                ..
-            } = event
-            {
-                let app = tray.app_handle();
-                match button_state {
-                    MouseButtonState::Down => popup::icon_pressed(app),
-                    MouseButtonState::Up => popup::icon_released(app, rect),
+            let app = tray.app_handle();
+            match event {
+                TrayIconEvent::Click {
+                    button: MouseButton::Left,
+                    button_state: MouseButtonState::Down,
+                    ..
                 }
+                // Windows sends this in place of a quick second press.
+                | TrayIconEvent::DoubleClick {
+                    button: MouseButton::Left,
+                    ..
+                } => popup::icon_pressed(app),
+                TrayIconEvent::Click {
+                    button: MouseButton::Left,
+                    button_state: MouseButtonState::Up,
+                    rect,
+                    ..
+                } => popup::icon_released(app, rect),
+                _ => {}
             }
         })
         .build(app)?;

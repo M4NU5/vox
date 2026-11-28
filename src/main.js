@@ -688,7 +688,12 @@ document.querySelectorAll("[data-open]").forEach((a) => {
 // see its fields put back to the last saved values.
 listen("settings-changed", (e) => {
   if (!loaded || e.payload.from === thisWindow) return;
-  applySettings(e.payload.settings);
+  const s = e.payload.settings;
+  applySettings(s);
+  // Their lists load once in boot, so applySettings leaves them alone.
+  keepSelected($("piper-voice"), s.piper_voice);
+  if (s.local_voice) keepSelected($("local-voice"), s.local_voice);
+  else $("local-voice").value = "";
   if (currentProvider === "piper") refreshPiperStatus();
   if (currentProvider === "kokoro") refreshKokoroStatus();
 });

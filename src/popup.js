@@ -72,10 +72,11 @@ async function voiceGroups(provider) {
   if (provider === "kokoro") return KOKORO_VOICES;
   if (provider === "openai") return OPENAI_VOICES;
   if (provider === "piper") {
-    piperVoices ??= await invoke("list_piper_voices").catch(() => []);
+    // An empty list (a failed call) is asked for again next time.
+    if (!piperVoices?.length) piperVoices = await invoke("list_piper_voices").catch(() => []);
     return [["", piperVoices.map((v) => [v.key, v.name])]];
   }
-  localVoices ??= await invoke("list_local_voices").catch(() => []);
+  if (!localVoices?.length) localVoices = await invoke("list_local_voices").catch(() => []);
   return [["", [["", "System default"], ...localVoices.map((v) => [v, v])]]];
 }
 
@@ -95,7 +96,7 @@ async function renderVoice() {
   // Refilling a select the user is in would close it, so only on a new provider.
   if (filledFor !== p) {
     fillOptions(sel, await voiceGroups(p));
-    filledFor = p;
+    filledFor = sel.options.length ? p : null;
   }
   keepSelected(sel, settings[field]);
   if (p === "local" && !settings[field]) sel.value = "";
@@ -124,6 +125,7 @@ speedRadios().forEach((r) =>
 // is overwritten. Runs one at a time.
 let saving = Promise.resolve();
 function change(changes) {
+  if (!settings) return; // not loaded yet
   Object.assign(settings, changes);
   $("save-error").hidden = true;
   saving = saving.then(async () => {
@@ -135,6 +137,10 @@ function change(changes) {
         ? "Saved, but a shortcut isn't working. Open Settings to fix it."
         : "Could not save: " + e;
       $("save-error").hidden = false;
+      // Show what is stored, not what didn't save.
+      settings = await invoke("get_settings").catch(() => settings);
+      await renderVoice();
+      render();
     }
     if (changes.piper_voice) {
       await refreshDownload();
@@ -218,6 +224,8 @@ function renderHero() {
       }
       pause.title = tip(name, readKeyParts(settings).join("+"));
     }
+    // Settings can change the keys mid-reading.
+    hero.querySelector('[data-act="stop"]').title = tip("Stop", display(settings.stop_hotkey.trim()));
   }
   $("next-note").hidden = !active;
   // Say what changed, not each tick of the clock.

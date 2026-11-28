@@ -31,7 +31,6 @@
         "skipTaskbar": true,
         "alwaysOnTop": true,
         "shadow": true,
-        "focus": false,
         "visible": false
       }
     ],

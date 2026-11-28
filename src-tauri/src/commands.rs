@@ -49,7 +49,12 @@ pub fn update_settings(
     state: State<AppState>,
     changes: Map<String, Value>,
 ) -> Result<(), String> {
-    let current = state.settings.lock().map(|g| g.clone()).unwrap_or_default();
+    // Never merge onto defaults: that would save them over everything else.
+    let current = state
+        .settings
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     let new = merge(&current, changes)?;
     store(&app, &state, window.label(), new)
 }
@@ -248,7 +253,12 @@ pub struct ReadingState {
 pub fn reading_state(state: State<AppState>) -> ReadingState {
     use crate::pill::Stage;
     let peek = state.narrator.peek();
-    let stage = peek.map_or(Stage::Hidden, |p| Stage::of(p.state, p.buffered));
+    let stage = match peek {
+        Some(p) => Stage::of(p.state, p.buffered),
+        // Opening the engine: a cold model load, or a first download.
+        None if state.narrator.is_opening() => Stage::Starting,
+        None => Stage::Hidden,
+    };
     let provider = *state
         .reading_provider
         .lock()

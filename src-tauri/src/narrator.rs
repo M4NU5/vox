@@ -90,8 +90,11 @@ impl Narrator {
     ) {
         // The reading this replaces tells the listener it ended.
         let generation = self.halt();
+        self.slot().set_opening(generation, true);
 
-        let mut engine = match open() {
+        let opened = open();
+        self.slot().set_opening(generation, false);
+        let mut engine = match opened {
             Ok(engine) => engine,
             // A stop or newer read since makes this failure old news.
             Err(e) if !self.slot().is_current(generation) => {
@@ -180,6 +183,11 @@ impl Narrator {
 
     pub fn is_active(&self) -> bool {
         self.current().is_some()
+    }
+
+    /// A read is opening its engine, so has no reading to peek at yet.
+    pub fn is_opening(&self) -> bool {
+        self.slot().is_opening()
     }
 
     /// Pause if playing or loading, resume if paused. `None` when idle.
@@ -369,6 +377,7 @@ mod tests {
         let (n, output, recorder) = narrator();
         n.read(TEXT, fake, TraceId::NONE);
         assert!(n.is_active());
+        assert!(!n.is_opening());
         assert!(output.drain() > 0);
         assert!(eventually(|| !n.is_active()));
         assert!(eventually(|| n.peek().is_none()));
@@ -380,6 +389,7 @@ mod tests {
         let (n, output, recorder) = narrator();
         n.read(TEXT, || Err::<Fake, _>("no voice".into()), TraceId::NONE);
         assert_eq!(recorder.failures(), ["no voice"]);
+        assert!(!n.is_opening());
         assert!(!n.is_active());
         assert!(output.played.lock().unwrap().is_empty());
     }
@@ -426,9 +436,12 @@ mod tests {
             reader.read(TEXT, open, TraceId::NONE);
         });
         opening_rx.recv_timeout(WAIT).unwrap();
+        assert!(n.is_opening());
         n.stop();
+        assert!(!n.is_opening(), "Stop ends the opening at once");
         release_tx.send(()).unwrap();
         read.join().unwrap();
+        assert!(!n.is_opening());
         assert!(!n.is_active());
         assert!(n.peek().is_none());
         assert!(recorder.failures().is_empty());

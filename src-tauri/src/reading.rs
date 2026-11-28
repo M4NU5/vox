@@ -206,6 +206,8 @@ impl Reading {
 pub struct Slot {
     generation: u64,
     current: Option<Arc<Reading>>,
+    /// A start of this generation is opening its engine.
+    opening: bool,
 }
 
 impl Slot {
@@ -213,6 +215,7 @@ impl Slot {
     /// that begins now passes to [`Slot::install`].
     pub fn stop(&mut self) -> u64 {
         self.generation += 1;
+        self.opening = false;
         if let Some(reading) = self.current.take() {
             reading.stop();
         }
@@ -230,6 +233,7 @@ impl Slot {
         if generation != self.generation {
             return None;
         }
+        self.opening = false;
         let reading = start();
         if let Some(old) = self.current.replace(reading.clone()) {
             old.stop();
@@ -239,6 +243,20 @@ impl Slot {
 
     pub fn current(&self) -> Option<Arc<Reading>> {
         self.current.clone()
+    }
+
+    /// Say whether the start of `generation` is opening its engine. Does
+    /// nothing once a stop or newer start has replaced it.
+    pub fn set_opening(&mut self, generation: u64, opening: bool) {
+        if self.is_current(generation) {
+            self.opening = opening;
+        }
+    }
+
+    /// A start is opening its engine, which can take a while: a cold model
+    /// load, or a first download.
+    pub fn is_opening(&self) -> bool {
+        self.opening
     }
 
     /// No stop (or newer start) has happened since `generation`.
