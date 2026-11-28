@@ -106,10 +106,12 @@ impl Engine {
             (self.killer())();
         }
         // Ends when the tool exits or is killed.
-        let mut err = String::new();
+        // Windows PowerShell writes the OEM code page, so not always UTF-8.
+        let mut err = Vec::new();
         if let Some(mut pipe) = stderr {
-            let _ = pipe.read_to_string(&mut err);
+            let _ = pipe.read_to_end(&mut err);
         }
+        let err = String::from_utf8_lossy(&err);
         let child = self.child.lock().unwrap_or_else(|e| e.into_inner()).take();
         let status = child
             .map(|mut c| c.wait())
@@ -335,6 +337,67 @@ mod tests {
         let mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
         std::fs::remove_dir(&dir).unwrap();
         assert_eq!(mode, 0o700);
+    }
+
+    #[cfg(unix)]
+    fn engine() -> Engine {
+        Engine {
+            voice: String::new(),
+            rate: 0,
+            dir: std::env::temp_dir(),
+            next: 0,
+            child: Arc::default(),
+            killed: Arc::default(),
+            #[cfg(not(target_os = "macos"))]
+            exe: "espeak-ng",
+        }
+    }
+
+    #[cfg(unix)]
+    fn sleep() -> Command {
+        let mut cmd = Command::new("sleep");
+        cmd.arg("10");
+        cmd
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stop_kills_a_chunk_mid_render() {
+        let engine = engine();
+        let kill = engine.killer();
+        let started = std::time::Instant::now();
+        let killer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            kill();
+        });
+        assert_eq!(engine.render(sleep()), Err("stopped".into()));
+        assert!(started.elapsed() < Duration::from_secs(5));
+        killer.join().unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_stop_before_the_render_starts_still_kills_it() {
+        let engine = engine();
+        (engine.killer())();
+        let started = std::time::Instant::now();
+        assert_eq!(engine.render(sleep()), Err("stopped".into()));
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_render_reports_its_last_error_line() {
+        let mut cmd = Command::new("sh");
+        cmd.args([
+            "-c",
+            "printf 'first\\nZugriff verweigert \\377\\n' >&2; exit 1",
+        ]);
+        let err = engine().render(cmd).unwrap_err();
+        assert!(
+            err.starts_with("the system voice failed: Zugriff verweigert"),
+            "{err}"
+        );
     }
 
     fn pcm(samples: Vec<i16>) -> Pcm {
