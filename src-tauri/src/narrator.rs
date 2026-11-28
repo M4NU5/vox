@@ -28,12 +28,16 @@ pub trait Engine: Send + 'static {
     }
 }
 
+/// Waits for a play to start. An error means nothing will be heard.
+pub type Started = Box<dyn FnOnce() -> Result<(), String> + Send>;
+
 /// Where a reading's audio is played. Called with the Narrator's lock held,
-/// so it must not call back into the Narrator.
+/// so it must return promptly and not call back into the Narrator.
 pub trait Output: Send + Sync {
-    /// Play `shared` from its cursor, replacing anything playing. An error
-    /// means nothing will be heard.
-    fn play(&self, shared: Arc<Shared>) -> Result<(), String>;
+    /// Play `shared` from its cursor, replacing anything playing. Opening a
+    /// device can be slow, so the wait is returned rather than done here,
+    /// and the Narrator waits with its lock released.
+    fn play(&self, shared: Arc<Shared>) -> Started;
     fn stop(&self);
 }
 
@@ -93,7 +97,10 @@ impl Narrator {
             // A stop or newer read since makes this failure old news.
             Err(e) if !self.slot().is_current(generation) => {
                 latency::cancel(trace);
-                return log::info!("engine failed to open after the read was cancelled: {e}");
+                return log::info!(
+                    "engine failed to open after the read was cancelled: {}",
+                    crate::logging::loggable(&e)
+                );
             }
             Err(e) => return self.fail(trace, &e),
         };
@@ -125,11 +132,11 @@ impl Narrator {
                 (reading, played)
             })
         };
-        let Some((reading, played)) = installed else {
+        let Some((reading, started)) = installed else {
             log::info!("start cancelled while opening the engine");
             return;
         };
-        match played {
+        match started() {
             Ok(()) => self.listener.changed(),
             Err(e) => {
                 // Its `finished` sees a stop, so the failure is reported here,
@@ -222,7 +229,11 @@ fn finished(narrator: &Weak<Narrator>, reading: &Reading, outcome: Outcome) {
         // Replaced since: whoever replaced it has moved on.
         Outcome::Failed(e) if !current => {
             latency::cancel(reading.shared.trace());
-            log::info!("reading {} failed after it was replaced: {e}", reading.id);
+            log::info!(
+                "reading {} failed after it was replaced: {}",
+                reading.id,
+                crate::logging::loggable(&e)
+            );
         }
         Outcome::Failed(e) => narrator.fail(reading.shared.trace(), &e),
         _ => narrator.listener.changed(),
@@ -281,22 +292,34 @@ mod tests {
         })
     }
 
+    /// Says a play is waiting, then waits to be released.
+    type Hang = (mpsc::Sender<()>, mpsc::Receiver<()>);
+
     /// Records what it was asked to play. Tests play it with `drain`.
     #[derive(Clone, Default)]
     struct FakeOutput {
         played: Arc<Mutex<Vec<Arc<Shared>>>>,
         events: Arc<Mutex<Vec<&'static str>>>,
         broken: Arc<AtomicBool>,
+        /// The next play hangs: it says so, then fails once released.
+        hung: Arc<Mutex<Option<Hang>>>,
     }
 
     impl Output for FakeOutput {
-        fn play(&self, shared: Arc<Shared>) -> Result<(), String> {
+        fn play(&self, shared: Arc<Shared>) -> Started {
+            if let Some((waiting, release)) = self.hung.lock().unwrap().take() {
+                return Box::new(move || {
+                    waiting.send(()).unwrap();
+                    release.recv().unwrap();
+                    Err("the audio device took too long to open".into())
+                });
+            }
             if self.broken.load(Ordering::SeqCst) {
-                return Err("audio output unavailable".into());
+                return Box::new(|| Err("audio output unavailable".into()));
             }
             self.played.lock().unwrap().push(shared);
             self.events.lock().unwrap().push("play");
-            Ok(())
+            Box::new(|| Ok(()))
         }
         fn stop(&self) {
             self.events.lock().unwrap().push("stop");
@@ -515,5 +538,36 @@ mod tests {
         assert!(eventually(|| !n.is_active()));
         n.stop();
         assert!(calls.load(Ordering::SeqCst) >= 4);
+    }
+
+    #[test]
+    fn a_stop_during_a_slow_failing_play_reports_nothing() {
+        let (n, output, recorder) = narrator();
+        let (waiting_tx, waiting) = mpsc::channel();
+        let (release, release_rx) = mpsc::channel();
+        *output.hung.lock().unwrap() = Some((waiting_tx, release_rx));
+        let reader = n.clone();
+        let read = std::thread::spawn(move || reader.read(TEXT, fake, TraceId::NONE));
+        waiting.recv_timeout(WAIT).unwrap();
+        // The play waits with the lock released: the pill can still look.
+        let _ = n.peek();
+        n.stop();
+        release.send(()).unwrap();
+        read.join().unwrap();
+        assert!(recorder.failures().is_empty());
+        assert!(!n.is_active());
+    }
+
+    #[test]
+    fn a_reading_that_fails_after_it_was_replaced_reports_nothing() {
+        let (n, _output, recorder) = narrator();
+        n.read(TEXT, fake, TraceId::NONE);
+        let old = n.current().unwrap();
+        n.read(TEXT, fake, TraceId::NONE);
+        // As if `old` had failed just before the newer read replaced it.
+        finished(&Arc::downgrade(&n), &old, Outcome::Failed("late".into()));
+        assert!(recorder.failures().is_empty());
+        assert!(n.is_active(), "the newer reading is untouched");
+        n.stop();
     }
 }

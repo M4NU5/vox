@@ -1,16 +1,17 @@
 //! Audio output for readings: plays a PCM timeline through rodio.
 
-use std::sync::mpsc::{self, Sender};
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::time::Duration;
 
 use rodio::{OutputStream, OutputStreamHandle, Sink};
 
-use crate::narrator::Output;
+use crate::narrator::{Output, Started};
 use crate::timeline::{Shared, TimelineSource};
 
-/// How long a play waits for the audio thread to start it.
-const PLAY_TIMEOUT: Duration = Duration::from_secs(3);
+/// How long a play waits for the audio thread to start it. Long enough for a
+/// sleeping Bluetooth headset to wake.
+const PLAY_TIMEOUT: Duration = Duration::from_secs(6);
 
 enum AudioCmd {
     /// Play, then say whether it started.
@@ -92,14 +93,18 @@ fn open_output() -> Option<(OutputStream, OutputStreamHandle)> {
 
 impl Output for Player {
     /// Audio appended to the timeline later is picked up as playback reaches it.
-    fn play(&self, shared: Arc<Shared>) -> Result<(), String> {
+    fn play(&self, shared: Arc<Shared>) -> Started {
         let (started, result) = mpsc::channel();
-        self.send(AudioCmd::Play(shared, started))?;
-        // Bounded: the Narrator waits here holding its lock, and a driver can
-        // hang while a device opens.
-        result
-            .recv_timeout(PLAY_TIMEOUT)
-            .map_err(|_| "audio output unavailable".to_string())?
+        if let Err(e) = self.send(AudioCmd::Play(shared, started)) {
+            return Box::new(move || Err(e));
+        }
+        // Bounded: a driver can hang while a device opens.
+        Box::new(move || {
+            result.recv_timeout(PLAY_TIMEOUT).map_err(|e| match e {
+                RecvTimeoutError::Timeout => "the audio device took too long to open".to_string(),
+                RecvTimeoutError::Disconnected => "audio output unavailable".to_string(),
+            })?
+        })
     }
 
     fn stop(&self) {

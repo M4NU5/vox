@@ -88,7 +88,19 @@ impl Engine {
         let bytes = std::fs::read(&wav);
         let _ = std::fs::remove_file(&wav);
         result?;
-        let pcm = Pcm::decode(bytes.map_err(|e| format!("read system voice audio: {e}"))?)?;
+        let bytes = match bytes {
+            Ok(bytes) => bytes,
+            // espeak writes nothing for a chunk with nothing to say, like "---".
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Pcm {
+                    samples: Vec::new(),
+                    sample_rate: 22_050,
+                    channels: 1,
+                })
+            }
+            Err(e) => return Err(format!("read system voice audio: {e}")),
+        };
+        let pcm = Pcm::decode(bytes)?;
         Ok(trim_silence(pcm))
     }
 
