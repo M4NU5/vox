@@ -8,8 +8,6 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
-use crate::voice::Voice;
-
 /// The bundle identifier this build runs as. Vox Dev has its own, so its
 /// settings, downloads, log and keychain entries stay apart from the installed
 /// app. Also the keychain service name.
@@ -186,7 +184,7 @@ fn entry(account: &str) -> Result<keyring::Entry, String> {
 
 /// Store (or clear, if `key` is empty) a provider's API key in the OS keychain.
 pub fn set_api_key(provider: Provider, key: &str) -> Result<(), String> {
-    let account = match Voice::from(provider).key_account() {
+    let account = match provider.key_account() {
         Some(a) => a,
         None => return Ok(()),
     };
@@ -204,7 +202,7 @@ pub fn set_api_key(provider: Provider, key: &str) -> Result<(), String> {
 
 /// Retrieve a provider's API key from the OS keychain, if present.
 pub fn get_api_key(provider: Provider) -> Option<String> {
-    let account = Voice::from(provider).key_account()?;
+    let account = provider.key_account()?;
     let entry = entry(account).ok()?;
     entry.get_password().ok()
 }

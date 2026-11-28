@@ -11,7 +11,6 @@ use std::fs;
 use std::path::Path;
 
 use crate::settings::{self, Provider};
-use crate::voice::Voice;
 
 struct Legacy {
     /// The current identifier.
@@ -83,7 +82,7 @@ fn move_contents(old: &Path, new: &Path, report: &mut Vec<String>) {
 /// the new one already has it, then deletes the old copy.
 fn move_keys(legacy: &Legacy, report: &mut Vec<String>) {
     for provider in [Provider::Openai, Provider::Elevenlabs] {
-        let Some(account) = Voice::from(provider).key_account() else { continue };
+        let Some(account) = provider.key_account() else { continue };
         let Ok(old) = keyring::Entry::new(legacy.old_id, account) else { continue };
         let Ok(key) = old.get_password() else { continue };
         if settings::get_api_key(provider).is_none() {

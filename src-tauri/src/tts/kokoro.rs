@@ -19,7 +19,6 @@ use crate::download;
 use crate::latency::{self, Stage, TraceId};
 use crate::settings::{Provider, Settings};
 use crate::timeline::Pcm;
-use crate::voice::Voice;
 
 /// How long an unused engine stays loaded.
 const KEEP_WARM: Duration = Duration::from_secs(10 * 60);
@@ -143,7 +142,7 @@ impl Engine {
         Engine {
             loaded: Some(loaded),
             voice: voice.to_string(),
-            speed: Voice::from(Provider::Kokoro).rounded_speed(speed) as f32,
+            speed: Provider::Kokoro.rounded_speed(speed) as f32,
             failed: false,
         }
     }

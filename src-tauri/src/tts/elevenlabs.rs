@@ -2,7 +2,6 @@
 
 use crate::settings::{self, Provider, Settings};
 use crate::timeline::Pcm;
-use crate::voice::Voice;
 use serde_json::{json, Value};
 use std::time::Duration;
 
@@ -40,7 +39,7 @@ impl Client {
             key,
             url: url(voice_id),
             model: settings.elevenlabs_model.clone(),
-            speed: Voice::from(Provider::Elevenlabs).rounded_speed(settings.speed),
+            speed: Provider::Elevenlabs.rounded_speed(settings.speed),
         })
     }
 
@@ -90,7 +89,7 @@ mod tests {
     #[test]
     fn requests_24k_pcm_with_clamped_speed() {
         assert!(url("abc").ends_with("/abc?output_format=pcm_24000"));
-        let speed = Voice::from(Provider::Elevenlabs).rounded_speed(2.0);
+        let speed = Provider::Elevenlabs.rounded_speed(2.0);
         let b = body("eleven_multilingual_v2", speed, "Hello.");
         assert_eq!(b["text"], "Hello.");
         assert_eq!(b["voice_settings"]["speed"], 1.2);

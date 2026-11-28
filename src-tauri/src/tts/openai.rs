@@ -2,7 +2,6 @@
 
 use crate::settings::{self, Provider, Settings};
 use crate::timeline::Pcm;
-use crate::voice::Voice;
 use serde_json::{json, Value};
 use std::time::Duration;
 
@@ -33,7 +32,7 @@ impl Client {
             key,
             model: settings.openai_model.clone(),
             voice: settings.openai_voice.clone(),
-            speed: Voice::from(Provider::Openai).rounded_speed(settings.speed),
+            speed: Provider::Openai.rounded_speed(settings.speed),
         })
     }
 
@@ -76,7 +75,7 @@ mod tests {
 
     #[test]
     fn requests_raw_pcm_with_clamped_speed() {
-        let speed = Voice::from(Provider::Openai).rounded_speed(9.0);
+        let speed = Provider::Openai.rounded_speed(9.0);
         let b = body("gpt-4o-mini-tts", "alloy", speed, "Hello.");
         assert_eq!(b["response_format"], "pcm");
         assert_eq!(b["input"], "Hello.");

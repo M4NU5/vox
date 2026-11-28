@@ -8,12 +8,7 @@ use crate::download;
 use crate::reader::{self, AppState};
 use crate::settings::{self, Provider, Settings};
 use crate::tts::{self, SAMPLE_TEXT};
-use crate::voice::{Readiness, Voice};
-
-/// True unless the provider needs an API key and has none.
-fn key_ready(provider: Provider) -> bool {
-    Voice::from(provider).readiness() != Readiness::NeedsKey
-}
+use crate::voice::Voice;
 
 #[derive(Serialize)]
 pub struct ProviderStatus {
@@ -29,8 +24,8 @@ pub fn get_settings(state: State<AppState>) -> Settings {
 #[tauri::command]
 pub fn get_provider_status() -> ProviderStatus {
     ProviderStatus {
-        has_openai: key_ready(Provider::Openai),
-        has_elevenlabs: key_ready(Provider::Elevenlabs),
+        has_openai: Provider::Openai.has_key(),
+        has_elevenlabs: Provider::Elevenlabs.has_key(),
     }
 }
 
@@ -71,7 +66,7 @@ pub fn set_api_key(provider: Provider, key: String) -> Result<(), String> {
 
 #[tauri::command]
 pub fn has_api_key(provider: Provider) -> Result<bool, String> {
-    Ok(key_ready(provider))
+    Ok(provider.has_key())
 }
 
 #[tauri::command]
@@ -106,10 +101,10 @@ pub struct PiperStatus {
 
 #[tauri::command]
 pub fn piper_status(voice: String) -> PiperStatus {
-    let install = Voice::new(Provider::Piper, &voice).install();
+    let setup = Voice::new(Provider::Piper, &voice).setup();
     PiperStatus {
-        engine: install.engine,
-        voice: install.data,
+        engine: setup.engine,
+        voice: setup.data,
     }
 }
 
@@ -141,11 +136,12 @@ pub struct KokoroStatus {
 }
 
 #[tauri::command]
-pub fn kokoro_status() -> KokoroStatus {
-    let install = Voice::from(Provider::Kokoro).install();
+pub fn kokoro_status(state: State<AppState>) -> KokoroStatus {
+    let voice = get_settings(state).kokoro_voice;
+    let setup = Voice::new(Provider::Kokoro, &voice).setup();
     KokoroStatus {
-        engine: install.engine,
-        model: install.data,
+        engine: setup.engine,
+        model: setup.data,
     }
 }
 

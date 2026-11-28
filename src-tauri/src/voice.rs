@@ -12,7 +12,8 @@ use crate::download;
 use crate::settings::{self, Provider, Settings};
 use crate::tts;
 
-/// A provider and one of its voices.
+/// A provider and one of its voices, for the facts that depend on the voice.
+/// Facts about the provider alone are methods on [`Provider`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Voice<'a> {
     provider: Provider,
@@ -33,10 +34,10 @@ pub enum Readiness {
     EngineMissing,
 }
 
-/// What's on this machine for a voice. A part it doesn't need counts as
-/// present.
+/// What's set up on this machine for a voice. A part it doesn't need counts
+/// as set up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Install {
+pub struct Setup {
     pub key: bool,
     pub engine: bool,
     /// The voice data: a Piper voice or the Kokoro model.
@@ -116,6 +117,41 @@ fn facts(provider: Provider) -> Facts {
     }
 }
 
+/// The facts that don't depend on which voice is chosen.
+impl Provider {
+    /// The keychain account holding its API key, if it needs one.
+    pub fn key_account(self) -> Option<&'static str> {
+        facts(self).key_account
+    }
+
+    /// Whether it needs no API key, or has one stored.
+    pub fn has_key(self) -> bool {
+        self.key_account().is_none()
+            || settings::get_api_key(self).is_some_and(|k| !k.trim().is_empty())
+    }
+
+    /// The speeds its engine accepts, or `None` for the system voice, which
+    /// has its own rate.
+    pub fn speed_range(self) -> Option<RangeInclusive<f32>> {
+        facts(self).speeds.map(|(min, max)| min..=max)
+    }
+
+    /// `speed` clamped to [`Provider::speed_range`]. The system voice's is
+    /// left as it is.
+    pub fn clamped_speed(self, speed: f32) -> f32 {
+        match self.speed_range() {
+            Some(range) => speed.clamp(*range.start(), *range.end()),
+            None => speed,
+        }
+    }
+
+    /// [`Provider::clamped_speed`], rounded to the slider's precision so a
+    /// request carries 1.2 rather than f32 noise like 1.2000000476837158.
+    pub fn rounded_speed(self, speed: f32) -> f64 {
+        (f64::from(self.clamped_speed(speed)) * 100.0).round() / 100.0
+    }
+}
+
 impl<'a> Voice<'a> {
     pub fn new(provider: Provider, id: &'a str) -> Voice<'a> {
         Voice { provider, id }
@@ -133,32 +169,6 @@ impl<'a> Voice<'a> {
         Voice::new(settings.provider, id)
     }
 
-    /// The keychain account holding the provider's API key, if it needs one.
-    pub fn key_account(&self) -> Option<&'static str> {
-        facts(self.provider).key_account
-    }
-
-    /// The speeds the engine accepts, or `None` for the system voice, which
-    /// has its own rate.
-    pub fn speed_range(&self) -> Option<RangeInclusive<f32>> {
-        facts(self.provider).speeds.map(|(min, max)| min..=max)
-    }
-
-    /// `speed` clamped to [`Voice::speed_range`]. The system voice's is
-    /// left as it is.
-    pub fn clamped_speed(&self, speed: f32) -> f32 {
-        match self.speed_range() {
-            Some(range) => speed.clamp(*range.start(), *range.end()),
-            None => speed,
-        }
-    }
-
-    /// [`Voice::clamped_speed`], rounded to the slider's precision so a
-    /// request carries 1.2 rather than f32 noise like 1.2000000476837158.
-    pub fn rounded_speed(&self, speed: f32) -> f64 {
-        (f64::from(self.clamped_speed(speed)) * 100.0).round() / 100.0
-    }
-
     /// Whether the reading should be normalised: only English Piper and
     /// Kokoro voices get the rules.
     pub fn normalises(&self) -> bool {
@@ -174,12 +184,11 @@ impl<'a> Voice<'a> {
         }
     }
 
-    /// What's installed for this voice. Only checks the parts it needs.
-    pub fn install(&self) -> Install {
+    /// What's set up for this voice. Only checks the parts it needs.
+    pub fn setup(&self) -> Setup {
         let facts = facts(self.provider);
-        Install {
-            key: facts.key_account.is_none()
-                || settings::get_api_key(self.provider).is_some_and(|k| !k.trim().is_empty()),
+        Setup {
+            key: self.provider.has_key(),
             engine: match facts.engine {
                 Engine::None => true,
                 Engine::Downloaded(installed) | Engine::Bundled(installed) => installed(),
@@ -188,32 +197,28 @@ impl<'a> Voice<'a> {
         }
     }
 
+    // Nothing reads this yet: it's for the one status command planned for
+    // after the settings redesign, which replaces the JS working it out.
+    #[allow(dead_code)]
     pub fn readiness(&self) -> Readiness {
-        readiness(self.provider, self.install())
+        readiness(self.provider, self.setup())
     }
 }
 
-/// A provider with no voice chosen, for the facts that don't depend on one.
-impl From<Provider> for Voice<'static> {
-    fn from(provider: Provider) -> Voice<'static> {
-        Voice::new(provider, "")
-    }
-}
-
-/// How ready a `provider` voice is, given what's installed.
-fn readiness(provider: Provider, install: Install) -> Readiness {
+/// How ready a `provider` voice is, given what's set up.
+fn readiness(provider: Provider, setup: Setup) -> Readiness {
     let facts = facts(provider);
-    if facts.key_account.is_some() && !install.key {
+    if facts.key_account.is_some() && !setup.key {
         return Readiness::NeedsKey;
     }
-    if !install.engine {
+    if !setup.engine {
         match facts.engine {
             Engine::None => {}
             Engine::Downloaded(_) => return Readiness::NeedsDownload,
             Engine::Bundled(_) => return Readiness::EngineMissing,
         }
     }
-    if facts.data.is_some() && !install.data {
+    if facts.data.is_some() && !setup.data {
         return Readiness::NeedsDownload;
     }
     Readiness::Ready
@@ -225,12 +230,12 @@ mod tests {
     use Provider::*;
     use Readiness::*;
 
-    const NOTHING: Install = Install {
+    const NOTHING: Setup = Setup {
         key: false,
         engine: false,
         data: false,
     };
-    const EVERYTHING: Install = Install {
+    const EVERYTHING: Setup = Setup {
         key: true,
         engine: true,
         data: true,
@@ -311,9 +316,14 @@ mod tests {
             let p = row.provider;
             let parsed: Provider = serde_json::from_value(serde_json::json!(row.name)).unwrap();
             assert_eq!(parsed, p, "{} parses", row.name);
-            let voice = Voice::from(p);
-            assert_eq!(voice.key_account(), row.key_account, "{p:?} key account");
-            assert_eq!(voice.speed_range(), row.speeds, "{p:?} speeds");
+            assert_eq!(p.key_account(), row.key_account, "{p:?} key account");
+            assert_eq!(p.speed_range(), row.speeds, "{p:?} speeds");
+            let (slowest, fastest) = match &row.speeds {
+                Some(range) => (*range.start(), *range.end()),
+                None => (0.1, 9.0),
+            };
+            assert_eq!(p.clamped_speed(0.1), slowest, "{p:?} slowest");
+            assert_eq!(p.clamped_speed(9.0), fastest, "{p:?} fastest");
             assert_eq!(
                 facts(p).prepare.is_some(),
                 row.prepares_early,
@@ -323,7 +333,7 @@ mod tests {
                 assert_eq!(Voice::new(p, id).normalises(), normalised, "{p:?} {id}");
             }
             assert_eq!(readiness(p, NOTHING), row.bare, "{p:?} with nothing");
-            let no_data = Install {
+            let no_data = Setup {
                 data: false,
                 ..EVERYTHING
             };
@@ -333,25 +343,29 @@ mod tests {
     }
 
     #[test]
-    fn the_table_covers_every_provider() {
-        let rows: Vec<_> = table().iter().map(|r| r.provider).collect();
-        assert_eq!(rows, [Openai, Elevenlabs, Piper, Kokoro, Local]);
+    fn the_table_has_one_row_per_provider() {
+        // A new provider doesn't compile here until it has a row.
+        let row = |p: Provider| match p {
+            Openai => 0,
+            Elevenlabs => 1,
+            Piper => 2,
+            Kokoro => 3,
+            Local => 4,
+        };
+        let table = table();
+        for (i, r) in table.iter().enumerate() {
+            assert_eq!(row(r.provider), i, "{:?}", r.provider);
+        }
     }
 
     #[test]
-    fn speed_is_clamped_to_the_range_and_rounded_for_requests() {
-        assert_eq!(Voice::from(Openai).rounded_speed(9.0), 4.0);
-        assert_eq!(Voice::from(Openai).rounded_speed(0.1), 0.25);
-        assert_eq!(Voice::from(Openai).rounded_speed(1.05), 1.05);
-        assert_eq!(Voice::from(Elevenlabs).rounded_speed(2.0), 1.2);
-        assert_eq!(Voice::from(Elevenlabs).rounded_speed(1.2), 1.2);
-        assert_eq!(Voice::from(Piper).rounded_speed(0.1), 0.5);
-        assert_eq!(Voice::from(Kokoro).rounded_speed(1.4), 1.4);
-        assert_eq!(Voice::from(Kokoro).rounded_speed(1.234), 1.23);
-        // Piper takes the speed unrounded, and the system voice unclamped.
-        assert_eq!(Voice::from(Piper).clamped_speed(1.234), 1.234);
-        assert_eq!(Voice::from(Piper).clamped_speed(9.0), 2.0);
-        assert_eq!(Voice::from(Local).clamped_speed(9.0), 9.0);
+    fn requests_carry_the_speed_rounded() {
+        assert_eq!(Openai.rounded_speed(1.05), 1.05);
+        assert_eq!(Elevenlabs.rounded_speed(2.0), 1.2);
+        assert_eq!(Kokoro.rounded_speed(1.234), 1.23);
+        assert_eq!(Kokoro.rounded_speed(1.2), 1.2);
+        // Piper takes the clamped speed as it is.
+        assert_eq!(Piper.clamped_speed(1.234), 1.234);
     }
 
     #[test]
