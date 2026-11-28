@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::{Arc, Mutex};
 
-use tauri::AppHandle;
+use tauri::{AppHandle, Emitter};
 
 use crate::download;
 use crate::settings::{Provider, Settings};
@@ -33,8 +33,15 @@ pub struct Engine {
 impl Engine {
     /// Download Piper and the selected voice if needed, then start the engine.
     pub fn open(app: &AppHandle, settings: &Settings) -> Result<Engine, String> {
-        let exe = download::ensure_engine(app)?;
-        let model = download::ensure_voice(app, &settings.piper_voice)?;
+        let files = download::ensure_engine(app)
+            .and_then(|exe| Ok((exe, download::ensure_voice(app, &settings.piper_voice)?)));
+        // The settings panel shows a reading's download from its hd-progress
+        // events, so a failed one must end with hd-done too, as the panel's
+        // own download does, or the panel keeps showing it as running.
+        if let Err(e) = &files {
+            let _ = app.emit("hd-done", serde_json::json!({ "ok": false, "error": e }));
+        }
+        let (exe, model) = files?;
         Engine::spawn(&exe, &model, settings.speed)
     }
 

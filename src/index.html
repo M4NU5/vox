@@ -7,237 +7,281 @@
     <link rel="stylesheet" href="styles.css" />
   </head>
   <body>
-    <header class="app-header">
-      <div class="logo">🔊</div>
-      <div>
-        <h1>Vox</h1>
-        <p id="status" class="status">Loading…</p>
-      </div>
-    </header>
-
-    <main>
-      <!-- Quick actions -->
-      <section class="card actions">
-        <button id="test-btn" class="primary">▶ Test voice</button>
-        <button id="stop-btn" class="ghost">■ Stop</button>
-        <p class="hint">
-          Select text in any app, then press your read hotkey
-          (<span id="hk-hint">…</span>).
-        </p>
-      </section>
-
-      <!-- Engine -->
-      <section class="card">
-        <h2>Voice engine</h2>
-        <div class="segmented" id="provider">
-          <label><input type="radio" name="provider" value="openai" /><span>OpenAI</span></label>
-          <label><input type="radio" name="provider" value="elevenlabs" /><span>ElevenLabs</span></label>
-          <label><input type="radio" name="provider" value="piper" /><span>Local HD · free</span></label>
-          <label><input type="radio" name="provider" value="kokoro" /><span>Kokoro · free · beta</span></label>
-          <label><input type="radio" name="provider" value="local" /><span>System voice</span></label>
+    <div class="win">
+      <aside class="side">
+        <div class="brand">
+          <svg class="i" viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="6" width="2.2" height="4" rx="1.1"/><rect x="5.1" y="3" width="2.2" height="10" rx="1.1"/><rect x="8.7" y="1" width="2.2" height="14" rx="1.1"/><rect x="12.3" y="5" width="2.2" height="6" rx="1.1"/></svg>
+          Vox
         </div>
+        <div class="tablist" role="tablist" aria-label="Settings" aria-orientation="vertical">
+          <button class="nav" role="tab" id="tab-voice" aria-controls="pg-voice" aria-selected="true">Voice</button>
+          <button class="nav" role="tab" id="tab-playback" aria-controls="pg-playback" aria-selected="false" tabindex="-1">Playback</button>
+          <button class="nav" role="tab" id="tab-keys" aria-controls="pg-keys" aria-selected="false" tabindex="-1">Shortcuts</button>
+          <button class="nav" role="tab" id="tab-general" aria-controls="pg-general" aria-selected="false" tabindex="-1">General</button>
+        </div>
+        <div class="sfoot">
+          <span class="status" id="engine-status"><i class="dot busy"></i><span>Loading…</span></span>
+        </div>
+      </aside>
 
-        <!-- OpenAI panel -->
-        <div class="provider-panel" data-provider="openai">
-          <label class="field">
-            <span>API key <a href="#" data-open="https://platform.openai.com/api-keys">get one ↗</a></span>
-            <div class="key-row">
-              <input type="password" id="openai-key" placeholder="sk-…" autocomplete="off" />
-              <button class="ghost small" data-savekey="openai">Save key</button>
+      <main class="main">
+        <div class="body" id="pages" inert>
+          <!-- Voice: the engine picker, then the chosen engine's own rows -->
+          <section class="pg" role="tabpanel" id="pg-voice" aria-labelledby="tab-voice">
+            <h2>Voice</h2>
+            <div class="group">
+              <div class="row eng-head">
+                <div class="lab"><label for="provider">Engine</label></div>
+                <div class="ctrls">
+                  <select id="provider" class="eng-sel" aria-describedby="eng-hint">
+                    <option value="kokoro">Kokoro · free</option>
+                    <option value="piper">Local HD · free</option>
+                    <option value="openai">OpenAI · API key</option>
+                    <option value="elevenlabs">ElevenLabs · API key</option>
+                    <option value="local">System voice · built in</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="eng-body">
+                <!-- Kokoro -->
+                <div class="provider-panel" data-provider="kokoro" hidden>
+                  <div class="row">
+                    <div class="lab"><label for="kokoro-voice">Voice</label></div>
+                    <div class="ctrls">
+                      <select id="kokoro-voice">
+                        <optgroup label="American English, female">
+                          <option value="af_heart">Heart</option>
+                          <option value="af_bella">Bella</option>
+                          <option value="af_nicole">Nicole</option>
+                          <option value="af_aoede">Aoede</option>
+                          <option value="af_sarah">Sarah</option>
+                        </optgroup>
+                        <optgroup label="American English, male">
+                          <option value="am_michael">Michael</option>
+                          <option value="am_fenrir">Fenrir</option>
+                          <option value="am_puck">Puck</option>
+                        </optgroup>
+                        <optgroup label="British English">
+                          <option value="bf_emma">Emma (f)</option>
+                          <option value="bf_isabella">Isabella (f)</option>
+                          <option value="bm_george">George (m)</option>
+                          <option value="bm_lewis">Lewis (m)</option>
+                        </optgroup>
+                      </select>
+                    </div>
+                  </div>
+                  <div class="row">
+                    <div class="lab"><span>Model</span><small id="kokoro-status"></small></div>
+                    <div class="ctrls">
+                      <span class="prog" id="kokoro-prog" role="progressbar" aria-label="Model download" aria-valuemin="0" aria-valuemax="100" hidden><i></i></span>
+                      <button class="btn" id="kokoro-download" hidden>Download</button>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Local HD (Piper) -->
+                <div class="provider-panel" data-provider="piper" hidden>
+                  <div class="row">
+                    <div class="lab"><label for="piper-voice">Voice</label></div>
+                    <div class="ctrls"><select id="piper-voice"></select></div>
+                  </div>
+                  <div class="row">
+                    <div class="lab"><span>Voice files</span><small id="piper-status"></small></div>
+                    <div class="ctrls">
+                      <span class="prog" id="piper-prog" role="progressbar" aria-label="Voice download" aria-valuemin="0" aria-valuemax="100" hidden><i></i></span>
+                      <button class="btn" id="piper-download" hidden>Download</button>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- OpenAI -->
+                <div class="provider-panel" data-provider="openai" hidden>
+                  <div class="row">
+                    <div class="lab">
+                      <label for="openai-key">API key</label>
+                      <small id="openai-key-note"><span id="openai-key-status"></span> <a href="#" data-removekey="openai" hidden>Remove</a> <a href="#" data-open="https://platform.openai.com/api-keys">Get a key</a></small>
+                    </div>
+                    <div class="ctrls">
+                      <input type="password" id="openai-key" class="key" placeholder="sk-…" autocomplete="off" aria-describedby="openai-key-status" />
+                      <button class="btn" data-savekey="openai">Save key</button>
+                    </div>
+                  </div>
+                  <div class="row">
+                    <div class="lab"><label for="openai-model">Model</label></div>
+                    <div class="ctrls">
+                      <select id="openai-model">
+                        <option value="gpt-4o-mini-tts">gpt-4o-mini-tts (recommended)</option>
+                        <option value="tts-1">tts-1 (fast, cheap)</option>
+                        <option value="tts-1-hd">tts-1-hd (higher quality)</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div class="row">
+                    <div class="lab"><label for="openai-voice">Voice</label></div>
+                    <div class="ctrls">
+                      <select id="openai-voice">
+                        <option>alloy</option><option>ash</option><option>ballad</option>
+                        <option>coral</option><option>echo</option><option>fable</option>
+                        <option>nova</option><option>onyx</option><option>sage</option>
+                        <option>shimmer</option>
+                      </select>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- ElevenLabs -->
+                <div class="provider-panel" data-provider="elevenlabs" hidden>
+                  <div class="row">
+                    <div class="lab">
+                      <label for="elevenlabs-key">API key</label>
+                      <small id="elevenlabs-key-note"><span id="elevenlabs-key-status"></span> <a href="#" data-removekey="elevenlabs" hidden>Remove</a> <a href="#" data-open="https://elevenlabs.io/app/settings/api-keys">Get a key</a></small>
+                    </div>
+                    <div class="ctrls">
+                      <input type="password" id="elevenlabs-key" class="key" placeholder="Paste your key" autocomplete="off" aria-describedby="elevenlabs-key-status" />
+                      <button class="btn" data-savekey="elevenlabs">Save key</button>
+                    </div>
+                  </div>
+                  <div class="row">
+                    <div class="lab"><label for="elevenlabs-model">Model</label></div>
+                    <div class="ctrls">
+                      <select id="elevenlabs-model">
+                        <option value="eleven_multilingual_v2">eleven_multilingual_v2 (quality)</option>
+                        <option value="eleven_turbo_v2_5">eleven_turbo_v2_5 (fast)</option>
+                        <option value="eleven_flash_v2_5">eleven_flash_v2_5 (fastest)</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div class="row">
+                    <div class="lab">
+                      <label for="elevenlabs-voice">Voice ID</label>
+                      <small id="elevenlabs-voice-note">Saves when you leave the field. <a href="#" data-open="https://elevenlabs.io/app/voice-library">Browse voices</a></small>
+                    </div>
+                    <div class="ctrls">
+                      <input type="text" id="elevenlabs-voice" class="voice-id" placeholder="21m00Tcm4TlvDq8ikWAM" spellcheck="false" autocomplete="off" aria-describedby="elevenlabs-voice-note" />
+                    </div>
+                  </div>
+                </div>
+
+                <!-- System voice -->
+                <div class="provider-panel" data-provider="local" hidden>
+                  <div class="row">
+                    <div class="lab"><label for="local-voice">Voice</label></div>
+                    <div class="ctrls"><select id="local-voice"><option value="">System default</option></select></div>
+                  </div>
+                  <div class="row">
+                    <div class="lab"><label for="local-rate">Rate</label><small><output id="rate-out" for="local-rate">0</output></small></div>
+                    <div class="ctrls"><input type="range" id="local-rate" min="-10" max="10" step="1" value="0" /></div>
+                  </div>
+                </div>
+              </div>
             </div>
-            <small id="openai-key-status" class="key-status"></small>
-          </label>
-          <label class="field">
-            <span>Model</span>
-            <select id="openai-model">
-              <option value="gpt-4o-mini-tts">gpt-4o-mini-tts (recommended)</option>
-              <option value="tts-1">tts-1 (fast, cheap)</option>
-              <option value="tts-1-hd">tts-1-hd (higher quality)</option>
-            </select>
-          </label>
-          <label class="field">
-            <span>Voice</span>
-            <select id="openai-voice">
-              <option>alloy</option><option>ash</option><option>ballad</option>
-              <option>coral</option><option>echo</option><option>fable</option>
-              <option>nova</option><option>onyx</option><option>sage</option>
-              <option>shimmer</option>
-            </select>
-          </label>
-        </div>
+            <p class="hint" id="eng-hint"></p>
+          </section>
 
-        <!-- ElevenLabs panel -->
-        <div class="provider-panel" data-provider="elevenlabs" hidden>
-          <label class="field">
-            <span>API key <a href="#" data-open="https://elevenlabs.io/app/settings/api-keys">get one ↗</a></span>
-            <div class="key-row">
-              <input type="password" id="elevenlabs-key" placeholder="…" autocomplete="off" />
-              <button class="ghost small" data-savekey="elevenlabs">Save key</button>
+          <!-- Playback -->
+          <section class="pg" role="tabpanel" id="pg-playback" aria-labelledby="tab-playback" hidden>
+            <h2>Playback</h2>
+            <div class="group">
+              <div class="row" id="speed-row">
+                <div class="lab">
+                  <span id="speed-label">Speed</span>
+                  <small id="speed-note" class="warn" hidden>ElevenLabs reads at 1.2× at most.</small>
+                </div>
+                <div class="seg speeds" role="radiogroup" aria-labelledby="speed-label">
+                  <label><input type="radio" name="speed" value="1.0" /><span>1.0×</span></label>
+                  <label><input type="radio" name="speed" value="1.2" /><span>1.2×</span></label>
+                  <label><input type="radio" name="speed" value="1.4" /><span>1.4×</span></label>
+                  <label><input type="radio" name="speed" value="1.6" /><span>1.6×</span></label>
+                  <label><input type="radio" name="speed" value="1.8" /><span>1.8×</span></label>
+                  <label><input type="radio" name="speed" value="2.0" /><span>2.0×</span></label>
+                </div>
+              </div>
+              <label class="row toggle">
+                <span>Restore my clipboard after reading</span>
+                <input type="checkbox" class="sw" id="restore-clipboard" checked />
+              </label>
+              <label class="row toggle" id="show-pill-field">
+                <span>Show the reading pill above the taskbar</span>
+                <input type="checkbox" class="sw" id="show-pill" checked />
+              </label>
             </div>
-            <small id="elevenlabs-key-status" class="key-status"></small>
-          </label>
-          <label class="field">
-            <span>Model</span>
-            <select id="elevenlabs-model">
-              <option value="eleven_multilingual_v2">eleven_multilingual_v2 (quality)</option>
-              <option value="eleven_turbo_v2_5">eleven_turbo_v2_5 (fast)</option>
-              <option value="eleven_flash_v2_5">eleven_flash_v2_5 (fastest)</option>
-            </select>
-          </label>
-          <label class="field">
-            <span>Voice ID <a href="#" data-open="https://elevenlabs.io/app/voice-library">browse ↗</a></span>
-            <input type="text" id="elevenlabs-voice" placeholder="21m00Tcm4TlvDq8ikWAM" />
-          </label>
+            <p class="hint">Changes apply to the next reading.</p>
+          </section>
+
+          <!-- Shortcuts -->
+          <section class="pg" role="tabpanel" id="pg-keys" aria-labelledby="tab-keys" hidden>
+            <h2>Shortcuts</h2>
+            <div class="group">
+              <div class="row">
+                <div class="lab"><span id="read-hotkey-label">Read selection</span></div>
+                <div class="ctrls"><button class="keys" id="read-hotkey" aria-labelledby="read-hotkey-label read-hotkey" title="Click, then press keys"></button></div>
+              </div>
+              <div class="row" id="read-tap-key-field">
+                <div class="lab"><label for="read-tap-key">Or tap one key on its own</label></div>
+                <div class="ctrls">
+                  <select id="read-tap-key">
+                    <option value="">Off</option>
+                    <option value="rightCtrl">Right Ctrl</option>
+                    <option value="rightAlt">Right Alt</option>
+                    <option value="rightShift">Right Shift</option>
+                    <option value="scrollLock">Scroll Lock</option>
+                    <option value="pause">Pause</option>
+                    <option value="f13">F13</option>
+                    <option value="f14">F14</option>
+                    <option value="f15">F15</option>
+                    <option value="f16">F16</option>
+                    <option value="f17">F17</option>
+                    <option value="f18">F18</option>
+                    <option value="f19">F19</option>
+                    <option value="f20">F20</option>
+                    <option value="f21">F21</option>
+                    <option value="f22">F22</option>
+                    <option value="f23">F23</option>
+                    <option value="f24">F24</option>
+                  </select>
+                </div>
+              </div>
+              <div class="row">
+                <div class="lab"><span id="stop-hotkey-label">Stop reading</span></div>
+                <div class="ctrls"><button class="keys" id="stop-hotkey" aria-labelledby="stop-hotkey-label stop-hotkey" title="Click, then press keys"></button></div>
+              </div>
+            </div>
+            <p class="hint">
+              Click a shortcut, then press the new keys. Esc cancels.
+              <span id="tap-hint">A tapped key does nothing when you use it in a shortcut or with the mouse.</span>
+            </p>
+            <p class="hint">
+              While reading, press the read shortcut again to pause or resume.
+              <span id="skip-keys">Ctrl+Alt+← and Ctrl+Alt+→</span> skip 5 seconds.
+            </p>
+          </section>
+
+          <!-- General -->
+          <section class="pg" role="tabpanel" id="pg-general" aria-labelledby="tab-general" hidden>
+            <h2>General</h2>
+            <div class="group">
+              <label class="row toggle">
+                <span>Start Vox when I sign in</span>
+                <input type="checkbox" class="sw" id="launch-startup" />
+              </label>
+            </div>
+          </section>
         </div>
 
-        <!-- Piper (Local HD) panel -->
-        <div class="provider-panel" data-provider="piper" hidden>
-          <p class="hint">
-            Free, natural neural voice that runs offline. The engine and voice
-            (~50 MB) download once on first use, then work with no internet.
-          </p>
-          <label class="field">
-            <span>Voice</span>
-            <select id="piper-voice"></select>
-          </label>
-          <div class="key-row">
-            <button class="ghost small" id="piper-download">Download / update voice</button>
+        <footer class="saved">
+          <span class="status" id="save-status" role="status"></span>
+          <div class="ctrls">
+            <button class="btn" id="stop-btn">
+              <svg class="i" viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="3.5" width="9" height="9" rx="2"/></svg>Stop
+            </button>
+            <button class="btn" id="test-btn">
+              <svg class="i" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 2.6v10.8a.6.6 0 0 0 .9.5l8.6-5.4a.6.6 0 0 0 0-1L5.4 2.1a.6.6 0 0 0-.9.5z"/></svg>Test voice
+            </button>
           </div>
-          <small id="piper-status" class="key-status"></small>
-        </div>
-
-        <!-- Kokoro (beta) panel -->
-        <div class="provider-panel" data-provider="kokoro" hidden>
-          <p class="hint">
-            Highest-quality free voice. Kokoro runs on your machine, in its own
-            engine. The model (~350 MB) downloads once, then works offline.
-            <b>Beta</b> — each reading takes a few seconds to start.
-          </p>
-          <label class="field">
-            <span>Voice</span>
-            <select id="kokoro-voice">
-              <optgroup label="American English — female">
-                <option value="af_heart">Heart</option>
-                <option value="af_bella">Bella</option>
-                <option value="af_nicole">Nicole</option>
-                <option value="af_aoede">Aoede</option>
-                <option value="af_sarah">Sarah</option>
-              </optgroup>
-              <optgroup label="American English — male">
-                <option value="am_michael">Michael</option>
-                <option value="am_fenrir">Fenrir</option>
-                <option value="am_puck">Puck</option>
-              </optgroup>
-              <optgroup label="British English">
-                <option value="bf_emma">Emma (f)</option>
-                <option value="bf_isabella">Isabella (f)</option>
-                <option value="bm_george">George (m)</option>
-                <option value="bm_lewis">Lewis (m)</option>
-              </optgroup>
-            </select>
-          </label>
-          <div class="key-row">
-            <button class="ghost small" id="kokoro-download">Download model</button>
-          </div>
-          <small id="kokoro-status" class="key-status"></small>
-        </div>
-
-        <!-- Local panel -->
-        <div class="provider-panel" data-provider="local" hidden>
-          <p class="hint">No API key needed. Uses your operating system's built-in voice.</p>
-          <label class="field">
-            <span>Voice</span>
-            <select id="local-voice"><option value="">System default</option></select>
-          </label>
-          <label class="field">
-            <span>Rate <output id="rate-out">0</output></span>
-            <input type="range" id="local-rate" min="-10" max="10" step="1" value="0" />
-          </label>
-        </div>
-      </section>
-
-      <!-- Playback -->
-      <section class="card" id="speed-card">
-        <h2>Playback</h2>
-        <div class="field">
-          <span>Speed <output id="speed-out">1.0×</output></span>
-          <div class="segmented speeds" id="speed">
-            <label><input type="radio" name="speed" value="1.0" /><span>1.0×</span></label>
-            <label><input type="radio" name="speed" value="1.2" /><span>1.2×</span></label>
-            <label><input type="radio" name="speed" value="1.4" /><span>1.4×</span></label>
-            <label><input type="radio" name="speed" value="1.6" /><span>1.6×</span></label>
-            <label><input type="radio" name="speed" value="1.8" /><span>1.8×</span></label>
-            <label><input type="radio" name="speed" value="2.0" /><span>2.0×</span></label>
-          </div>
-          <small id="speed-note" class="key-status" hidden>ElevenLabs reads at 1.2× at most.</small>
-        </div>
-        <label class="check">
-          <input type="checkbox" id="restore-clipboard" checked />
-          <span>Restore my clipboard after reading</span>
-        </label>
-        <label class="check" id="show-pill-field">
-          <input type="checkbox" id="show-pill" checked />
-          <span>Show the reading pill above the taskbar</span>
-        </label>
-      </section>
-
-      <!-- Hotkeys -->
-      <section class="card">
-        <h2>Hotkeys</h2>
-        <label class="field">
-          <span>Read selection</span>
-          <input type="text" id="read-hotkey" class="hotkey" readonly placeholder="Click, then press keys" />
-        </label>
-        <label class="field" id="read-tap-key-field">
-          <span>Or tap one key on its own</span>
-          <select id="read-tap-key">
-            <option value="">Off</option>
-            <option value="rightCtrl">Right Ctrl</option>
-            <option value="rightAlt">Right Alt</option>
-            <option value="rightShift">Right Shift</option>
-            <option value="scrollLock">Scroll Lock</option>
-            <option value="pause">Pause</option>
-            <option value="f13">F13</option>
-            <option value="f14">F14</option>
-            <option value="f15">F15</option>
-            <option value="f16">F16</option>
-            <option value="f17">F17</option>
-            <option value="f18">F18</option>
-            <option value="f19">F19</option>
-            <option value="f20">F20</option>
-            <option value="f21">F21</option>
-            <option value="f22">F22</option>
-            <option value="f23">F23</option>
-            <option value="f24">F24</option>
-          </select>
-        </label>
-        <label class="field">
-          <span>Stop reading</span>
-          <input type="text" id="stop-hotkey" class="hotkey" readonly placeholder="Click, then press keys" />
-        </label>
-        <p class="hint">
-          Click a box and press your key combination. A tapped key does nothing
-          when you use it in a shortcut or with the mouse.
-        </p>
-        <p class="hint">
-          While reading, press the read hotkey again to pause or resume, and
-          <span>Ctrl/Cmd+Alt+←</span> / <span>→</span> to skip 5 seconds.
-        </p>
-      </section>
-
-      <!-- Startup -->
-      <section class="card">
-        <label class="check">
-          <input type="checkbox" id="launch-startup" />
-          <span>Start automatically when I log in</span>
-        </label>
-      </section>
-    </main>
-
-    <footer class="app-footer">
-      <span id="save-status" class="save-status"></span>
-      <button id="save-btn" class="primary">Save settings</button>
-    </footer>
+        </footer>
+      </main>
+    </div>
 
     <script src="main.js"></script>
   </body>
