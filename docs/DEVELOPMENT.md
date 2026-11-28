@@ -172,11 +172,12 @@ voxtray/
 │   │   ├── lib.rs           # app setup, tray, hotkeys, plugins
 │   │   ├── settings.rs      # config file + OS keychain
 │   │   ├── reader.rs        # capture selection → speak; hotkey actions
+│   │   ├── narrator.rs      # the current reading: start, stop, pause, skip, failures
 │   │   ├── normalise.rs     # text → words to say (URLs, numbers, code…)
 │   │   ├── chunker.rs       # text → sentence-sized chunks
 │   │   ├── reading.rs       # one reading: synthesis ahead, pause, skip, stop
 │   │   ├── timeline.rs      # decoded PCM + play cursor (rodio source)
-│   │   ├── player.rs        # rodio audio + local process control
+│   │   ├── player.rs        # rodio audio output
 │   │   ├── logging.rs       # vox.log (timings, never text)
 │   │   ├── commands.rs      # #[tauri::command] handlers
 │   │   └── tts/             # openai / elevenlabs / piper / kokoro / local engines

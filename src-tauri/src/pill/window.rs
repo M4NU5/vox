@@ -172,19 +172,14 @@ fn snapshot(app: &AppHandle) -> Snapshot {
         return hidden;
     }
     let state: tauri::State<AppState> = app.state();
-    let current = lock(&state.reading).current();
-    if let Some(reading) = current {
-        // Locked directly: `Shared::with` would wake the synthesis worker.
-        let (stage, position) = {
-            let t = lock(&reading.shared.timeline);
-            (Stage::of(t.state(), t.buffered()), t.position())
-        };
+    if let Some(peek) = state.narrator.peek() {
+        let stage = Stage::of(peek.state, peek.buffered);
         if stage != Stage::Hidden {
             *lock(&FAILED_AT) = None;
             return Snapshot {
                 stage,
-                level: reading.shared.level(),
-                position,
+                level: peek.level,
+                position: peek.position,
             };
         }
     }

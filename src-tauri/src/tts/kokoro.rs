@@ -244,6 +244,7 @@ mod tests {
     #[test]
     #[ignore = "needs vox-engine and the Kokoro model"]
     fn stopping_mid_chunk_keeps_the_engine_warm() {
+        use crate::narrator::Engine as _;
         use crate::reading::{Outcome, Reading};
         use crate::tts::ChunkEngine;
 

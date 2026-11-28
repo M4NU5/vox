@@ -25,7 +25,7 @@ pub enum Outcome {
     Failed(String),
 }
 
-type Interrupt = Box<dyn FnOnce() + Send>;
+pub type Interrupt = Box<dyn FnOnce() + Send>;
 
 pub struct Reading {
     pub id: u64,
@@ -102,7 +102,11 @@ impl Reading {
                 }
                 Err(e) => {
                     self.shared.with(|t| t.complete());
-                    self.wait_until_finished();
+                    // Stopped before the audio made so far ran out: whoever
+                    // stopped it has moved on, so the failure is old news.
+                    if !self.wait_until_finished() {
+                        return Outcome::Stopped;
+                    }
                     return Outcome::Failed(e);
                 }
             }
@@ -237,11 +241,19 @@ impl Slot {
         self.current.clone()
     }
 
-    /// Forget the reading `id` if it is still the current one.
-    pub fn clear(&mut self, id: u64) {
-        if self.current.as_ref().is_some_and(|r| r.id == id) {
+    /// No stop (or newer start) has happened since `generation`.
+    pub fn is_current(&self, generation: u64) -> bool {
+        generation == self.generation
+    }
+
+    /// Forget the reading `id` if it is still the current one. False if a
+    /// stop or a newer reading replaced it first.
+    pub fn clear(&mut self, id: u64) -> bool {
+        let current = self.current.as_ref().is_some_and(|r| r.id == id);
+        if current {
             self.current = None;
         }
+        current
     }
 }
 
@@ -457,7 +469,7 @@ mod tests {
         let b = slot.install(second, idle_reading).unwrap();
         assert!(b.is_active());
         // The first reading finishing late doesn't clear the second.
-        slot.clear(a.id);
+        assert!(!slot.clear(a.id));
         assert_eq!(slot.current().map(|r| r.id), Some(b.id));
         slot.stop();
         assert!(!b.is_active());

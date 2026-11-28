@@ -6,6 +6,7 @@ mod download;
 mod latency;
 mod logging;
 mod migrate;
+mod narrator;
 pub mod normalise;
 mod pill;
 mod player;
@@ -26,6 +27,7 @@ use tauri::{AppHandle, Manager, WindowEvent};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
+use narrator::Narrator;
 use player::Player;
 use reader::AppState;
 use settings::Settings;
@@ -90,7 +92,7 @@ pub fn sync_skip_hotkeys(app: &AppHandle) {
 
 fn apply_skip_hotkeys(app: &AppHandle) {
     static WARNED: AtomicBool = AtomicBool::new(false);
-    let active = reader::active_reading(app).is_some();
+    let active = reader::is_reading(app);
     let state: tauri::State<AppState> = app.state();
     let settings = state.settings.lock().map(|s| s.clone()).unwrap_or_default();
     // Never touch a combo the user picked for read or stop.
@@ -227,9 +229,8 @@ pub fn run() {
             // Load persisted settings and set up shared state.
             let loaded = settings::load();
             let state = AppState {
-                player: Arc::new(Player::new()),
                 settings: Arc::new(Mutex::new(loaded.clone())),
-                reading: Mutex::new(Default::default()),
+                narrator: Narrator::new(Player::new(), reader::AppListener(handle.clone())),
             };
             app.manage(state);
 

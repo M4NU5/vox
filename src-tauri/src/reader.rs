@@ -8,20 +8,37 @@ use enigo::{Direction, Enigo, Key, Keyboard, Settings as EnigoSettings};
 use tauri::{AppHandle, Manager};
 use tauri_plugin_notification::NotificationExt;
 
-use crate::chunker;
 use crate::latency::{self, Stage, TraceId};
+use crate::narrator::{Listener, Narrator};
 use crate::normalise;
-use crate::player::Player;
-use crate::reading::{Outcome, Reading, Slot};
 use crate::settings::Settings;
 use crate::tts::{self, ChunkEngine};
 
 /// Shared application state, managed by Tauri and reachable from hotkey handlers.
 pub struct AppState {
-    pub player: Arc<Player>,
     pub settings: Arc<Mutex<Settings>>,
-    /// The chunked reading in progress, if any.
-    pub reading: Mutex<Slot>,
+    /// What is being read aloud.
+    pub narrator: Arc<Narrator>,
+}
+
+/// Tells the rest of the app about the Narrator's readings.
+pub struct AppListener(pub AppHandle);
+
+impl Listener for AppListener {
+    fn changed(&self) {
+        crate::pill::refresh();
+        crate::sync_skip_hotkeys(&self.0);
+    }
+
+    fn failed(&self, error: &str) {
+        crate::pill::failed();
+        notify(&self.0, "Could not read text", error);
+    }
+}
+
+fn narrator(app: &AppHandle) -> Arc<Narrator> {
+    let state: tauri::State<AppState> = app.state();
+    state.narrator.clone()
 }
 
 /// How long released modifiers get to settle before the copy shortcut.
@@ -166,101 +183,18 @@ pub fn speak_text(app: &AppHandle, settings: &Settings, text: &str, trace: Trace
         Some(n) if !n.trim().is_empty() => n,
         _ => text,
     };
-
-    // Stop whatever is currently playing (any engine) before starting anew.
-    let generation = stop_all(app);
-
-    let state: tauri::State<AppState> = app.state();
     log::info!(
         "opening {:?} for {} chars",
         settings.provider,
         text.chars().count()
     );
-    let mut engine = match ChunkEngine::open(app, settings) {
-        Some(Ok(engine)) => engine,
-        Some(Err(e)) => {
-            latency::cancel(trace);
-            crate::pill::failed();
-            return notify(app, "Could not read text", &e);
-        }
-        // The system voice speaks the whole text itself.
-        None => {
-            latency::cancel(trace);
-            match tts::local::speak(settings, text) {
-                Ok(child) => state.player.set_local_child(child),
-                Err(e) => notify(app, "Could not read text", &e),
-            }
-            return;
-        }
-    };
-
-    latency::mark(trace, Stage::Open);
-    let interrupt = engine.interrupter();
-    let handle = app.clone();
-    let start = move || {
-        let chunks = chunker::chunk(text);
-        latency::mark(trace, Stage::Chunk);
-        let synth = move |chunk: &str| {
-            let pcm = engine.synthesize(chunk, trace);
-            latency::mark(trace, Stage::Decode);
-            pcm
-        };
-        let reading = Reading::start(chunks, synth, interrupt, move |reading, outcome| {
-            finished(&handle, reading, outcome)
-        });
-        reading.shared.set_trace(trace);
-        reading
-    };
-    // Opening the engine can take a while (the first Piper or Kokoro
-    // download). If Stop or another read happened meanwhile, drop this one.
-    // Play is sent under the slot lock, like Stop in stop_all, so the audio
-    // thread gets them in the same order as the slot changes.
-    let installed = state.reading.lock().ok().and_then(|mut slot| {
-        let reading = slot.install(generation, start)?;
-        let played = state.player.play_timeline(reading.shared.clone());
-        Some((reading, played))
-    });
-    let Some((reading, played)) = installed else {
-        log::info!("start cancelled while opening the engine");
-        return;
-    };
-    if let Err(e) = played {
-        latency::cancel(trace);
-        reading.stop();
-        crate::pill::failed();
-        notify(app, "Could not read text", &e);
-    }
-    crate::pill::refresh();
-    crate::sync_skip_hotkeys(app);
-}
-
-/// Runs when a reading ends on its own, was stopped, or failed.
-fn finished(app: &AppHandle, reading: &Reading, outcome: Outcome) {
-    let state: tauri::State<AppState> = app.state();
-    if let Ok(mut slot) = state.reading.lock() {
-        slot.clear(reading.id);
-    }
-    crate::sync_skip_hotkeys(app);
-    if let Outcome::Failed(e) = outcome {
-        latency::cancel(reading.shared.trace());
-        crate::pill::failed();
-        notify(app, "Could not read text", &e);
-    }
-}
-
-/// The reading still playing, paused or loading, if any.
-pub fn active_reading(app: &AppHandle) -> Option<Arc<Reading>> {
-    let state: tauri::State<AppState> = app.state();
-    let current = state.reading.lock().ok()?.current();
-    current.filter(|r| r.is_active())
+    narrator(app).read(text, || ChunkEngine::open(app, settings), trace);
 }
 
 /// The read hotkey: pause or resume the current reading, or if nothing is
 /// being read, read the selection. A new selection needs Stop first.
 pub fn trigger_read(app: &AppHandle) {
-    if let Some(reading) = active_reading(app) {
-        let state = reading.toggle_pause();
-        log::info!("reading {}: {state:?}", reading.id);
+    if narrator(app).toggle_pause().is_some() {
         return;
     }
     log::info!("read hotkey: capturing selection");
@@ -271,7 +205,7 @@ pub fn trigger_read(app: &AppHandle) {
 /// background, so it's ready sooner. Does nothing mid-reading, when the read
 /// key pauses instead.
 pub fn prepare(app: &AppHandle) {
-    if active_reading(app).is_none() {
+    if !narrator(app).is_active() {
         let settings = current_settings(app);
         std::thread::spawn(move || tts::prepare(&settings));
     }
@@ -309,40 +243,22 @@ pub fn read_selection(app: &AppHandle) {
 
 /// Pause or resume the current reading. Does nothing when idle.
 pub fn toggle_pause(app: &AppHandle) {
-    if let Some(reading) = active_reading(app) {
-        let state = reading.toggle_pause();
-        log::info!("reading {}: {state:?}", reading.id);
-    }
+    narrator(app).toggle_pause();
 }
 
 /// Skip the current reading 5 s forward or back.
 pub fn skip(app: &AppHandle, forward: bool) {
-    if let Some(reading) = active_reading(app) {
-        let (pos, buffered) = reading.skip(forward);
-        log::info!(
-            "reading {}: skip to {:.1}s of {:.1}s synthesised",
-            reading.id,
-            pos.as_secs_f32(),
-            buffered.as_secs_f32()
-        );
-    }
+    narrator(app).skip(forward);
 }
 
-/// Stop everything. Returns the reading generation a new start should use.
-fn stop_all(app: &AppHandle) -> u64 {
-    let state: tauri::State<AppState> = app.state();
-    let mut slot = state.reading.lock().unwrap_or_else(|e| e.into_inner());
-    let generation = slot.stop();
-    state.player.stop();
-    drop(slot);
-    generation
+/// Whether a reading is playing, paused or loading.
+pub fn is_reading(app: &AppHandle) -> bool {
+    narrator(app).is_active()
 }
 
 /// Stop any current playback (all engines) and cancel pending synthesis.
 pub fn trigger_stop(app: &AppHandle) {
-    latency::cancel_any();
-    stop_all(app);
-    crate::sync_skip_hotkeys(app);
+    narrator(app).stop();
 }
 
 /// Time to first sound through the real pieces: clipboard, chunker, Kokoro
@@ -356,10 +272,10 @@ pub fn trigger_stop(app: &AppHandle) {
 mod first_sound {
     use super::*;
     use crate::latency::Report;
-    use crate::reading::Outcome;
+    use crate::player::Player;
     use crate::tts::kokoro;
     use std::path::PathBuf;
-    use std::sync::mpsc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     const SHORT: &str =
         "The library closes early on Fridays, so please return your books before four o'clock.";
@@ -385,9 +301,23 @@ the halyards ringing against the masts.";
         PathBuf::from(std::env::var_os(var).unwrap_or_else(|| panic!("set {var}")))
     }
 
-    fn player() -> &'static Player {
-        static PLAYER: std::sync::OnceLock<Player> = std::sync::OnceLock::new();
-        PLAYER.get_or_init(Player::new)
+    /// Readings started or ended so far.
+    static CHANGES: AtomicUsize = AtomicUsize::new(0);
+
+    struct Counter;
+
+    impl Listener for Counter {
+        fn changed(&self) {
+            CHANGES.fetch_add(1, Ordering::SeqCst);
+        }
+        fn failed(&self, error: &str) {
+            panic!("reading failed: {error}");
+        }
+    }
+
+    fn narrator() -> &'static Arc<Narrator> {
+        static NARRATOR: std::sync::OnceLock<Arc<Narrator>> = std::sync::OnceLock::new();
+        NARRATOR.get_or_init(|| Narrator::new(Player::new(), Counter))
     }
 
     /// One read of `text`, from the read key going down to the first sample
@@ -419,22 +349,8 @@ the halyards ringing against the masts.";
         latency::mark(trace, Stage::Capture);
 
         // As speak_text does.
-        let engine = kokoro::Engine::open_local(&exe, &model, VOICE, 1.0).unwrap();
-        let mut engine = ChunkEngine::Kokoro(engine);
-        latency::mark(trace, Stage::Open);
-        let chunks = chunker::chunk(text);
-        latency::mark(trace, Stage::Chunk);
-        let (tx, rx) = mpsc::channel();
-        let synth = move |chunk: &str| {
-            let pcm = engine.synthesize(chunk, trace);
-            latency::mark(trace, Stage::Decode);
-            pcm
-        };
-        let reading = Reading::start(chunks, synth, None, move |_: &Reading, outcome| {
-            tx.send(outcome).unwrap()
-        });
-        reading.shared.set_trace(trace);
-        player().play_timeline(reading.shared.clone()).unwrap();
+        let open = || kokoro::Engine::open_local(&exe, &model, VOICE, 1.0).map(ChunkEngine::Kokoro);
+        narrator().read(text, open, trace);
 
         let deadline = Instant::now() + Duration::from_secs(60);
         let report = loop {
@@ -445,13 +361,15 @@ the halyards ringing against the masts.";
             std::thread::sleep(Duration::from_millis(2));
         };
         std::thread::sleep(Duration::from_millis(250));
-        reading.stop();
-        player().stop();
-        // The engine goes back to warm once its chunk in progress is done.
-        assert_eq!(
-            rx.recv_timeout(Duration::from_secs(60)),
-            Ok(Outcome::Stopped)
-        );
+        let before = CHANGES.load(Ordering::SeqCst);
+        narrator().stop();
+        // The engine goes back to warm once its chunk in progress is done,
+        // and the reading reports it ended after the stop itself.
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while CHANGES.load(Ordering::SeqCst) < before + 2 {
+            assert!(Instant::now() < deadline, "reading never ended");
+            std::thread::sleep(Duration::from_millis(2));
+        }
         report
     }
 
@@ -499,7 +417,7 @@ the halyards ringing against the masts.";
     fn first_sound_timings() {
         let n: usize = std::env::var("VOX_RUNS").map_or(5, |s| s.parse().unwrap());
         for text in [SHORT, LONG] {
-            let first = chunker::chunk(text)[0].chars().count();
+            let first = crate::chunker::chunk(text)[0].chars().count();
             println!("{} chars, first chunk {first}", text.chars().count());
         }
         measure("short warm", SHORT, false, n);

@@ -267,6 +267,12 @@ impl Shared {
         self.trace.get().copied().unwrap_or(TraceId::NONE)
     }
 
+    /// Look at the timeline without waking threads waiting on `changed`.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn peek<T>(&self, f: impl FnOnce(&Timeline) -> T) -> T {
+        f(&self.timeline.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
     pub fn with<T>(&self, f: impl FnOnce(&mut Timeline) -> T) -> T {
         let mut t = self.timeline.lock().unwrap_or_else(|e| e.into_inner());
         let out = f(&mut t);
