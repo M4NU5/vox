@@ -74,7 +74,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn requests_raw_pcm_with_clamped_speed() {
+    fn requests_raw_pcm_at_the_clamped_speed() {
         let speed = Provider::Openai.rounded_speed(9.0);
         let b = body("gpt-4o-mini-tts", "alloy", speed, "Hello.");
         assert_eq!(b["response_format"], "pcm");

@@ -87,7 +87,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn requests_24k_pcm_with_clamped_speed() {
+    fn requests_24k_pcm_at_the_clamped_speed() {
         assert!(url("abc").ends_with("/abc?output_format=pcm_24000"));
         let speed = Provider::Elevenlabs.rounded_speed(2.0);
         let b = body("eleven_multilingual_v2", speed, "Hello.");

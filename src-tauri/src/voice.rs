@@ -17,8 +17,8 @@ use crate::tts;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Voice<'a> {
     provider: Provider,
-    /// The voice's id, e.g. `af_heart`. Empty when only provider facts are
-    /// wanted.
+    /// The voice's id, e.g. `af_heart`. Empty only for the system voice's
+    /// default.
     id: &'a str,
 }
 
