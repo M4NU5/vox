@@ -2,11 +2,15 @@
 
 use std::sync::mpsc::{self, Sender};
 use std::sync::Arc;
+use std::time::Duration;
 
 use rodio::{OutputStream, OutputStreamHandle, Sink};
 
 use crate::narrator::Output;
 use crate::timeline::{Shared, TimelineSource};
+
+/// How long a play waits for the audio thread to start it.
+const PLAY_TIMEOUT: Duration = Duration::from_secs(3);
 
 enum AudioCmd {
     /// Play, then say whether it started.
@@ -25,8 +29,9 @@ impl Player {
 
         // Dedicated audio thread: the rodio OutputStream is not Send, so it must
         // live entirely on one thread. Commands arrive over the channel. The
-        // device is opened up front, and again on a later play if that
-        // failed, so plugging in headphones after launch works.
+        // device is opened up front, and again on a later play if there was
+        // none, so a device that turns up after launch is used. It doesn't
+        // follow a change of default device once open.
         std::thread::spawn(move || {
             let mut output = open_output();
             let mut current: Option<Sink> = None;
@@ -90,8 +95,10 @@ impl Output for Player {
     fn play(&self, shared: Arc<Shared>) -> Result<(), String> {
         let (started, result) = mpsc::channel();
         self.send(AudioCmd::Play(shared, started))?;
+        // Bounded: the Narrator waits here holding its lock, and a driver can
+        // hang while a device opens.
         result
-            .recv()
+            .recv_timeout(PLAY_TIMEOUT)
             .map_err(|_| "audio output unavailable".to_string())?
     }
 

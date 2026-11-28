@@ -132,9 +132,14 @@ impl Narrator {
         match played {
             Ok(()) => self.listener.changed(),
             Err(e) => {
-                // Its `finished` sees a stop, so the failure is reported here.
+                // Its `finished` sees a stop, so the failure is reported here,
+                // unless a stop or newer read has since replaced it.
                 reading.stop();
-                self.fail(trace, &e);
+                if self.slot().is_current(generation) {
+                    self.fail(trace, &e);
+                } else {
+                    latency::cancel(trace);
+                }
             }
         }
     }
@@ -212,8 +217,13 @@ fn finished(narrator: &Weak<Narrator>, reading: &Reading, outcome: Outcome) {
     let Some(narrator) = narrator.upgrade() else {
         return;
     };
-    narrator.slot().clear(reading.id);
+    let current = narrator.slot().clear(reading.id);
     match outcome {
+        // Replaced since: whoever replaced it has moved on.
+        Outcome::Failed(e) if !current => {
+            latency::cancel(reading.shared.trace());
+            log::info!("reading {} failed after it was replaced: {e}", reading.id);
+        }
         Outcome::Failed(e) => narrator.fail(reading.shared.trace(), &e),
         _ => narrator.listener.changed(),
     }

@@ -17,10 +17,11 @@ use std::time::Duration;
 use crate::settings::Settings;
 use crate::timeline::Pcm;
 
-/// Silence kept before the first sound and after the last. The speech tools
+/// Silence kept before the first sound and after the last. The lead keeps
+/// soft first sounds like "f" and "h". The speech tools
 /// pad each file (SAPI: about 0.3 s before and 0.8 s after), which would put
 /// a second of dead air at every chunk boundary.
-const LEAD: Duration = Duration::from_millis(50);
+const LEAD: Duration = Duration::from_millis(100);
 const TAIL: Duration = Duration::from_millis(200);
 /// Quieter than this counts as silence: about -40 dBFS.
 const SILENT: i16 = 328;
@@ -339,12 +340,21 @@ mod tests {
         assert_eq!(mode, 0o700);
     }
 
+    /// An engine with its own empty folder. Never a shared folder such as
+    /// the temp dir itself: dropping the engine deletes its folder.
     #[cfg(unix)]
     fn engine() -> Engine {
+        static N: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "vox-system-voice-test-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        private_dir(&dir).unwrap();
         Engine {
             voice: String::new(),
             rate: 0,
-            dir: std::env::temp_dir(),
+            dir,
             next: 0,
             child: Arc::default(),
             killed: Arc::default(),
@@ -414,10 +424,10 @@ mod tests {
         samples.extend([5000; 100]);
         samples.extend(vec![10; 800]);
         let out = trim_silence(pcm(samples));
-        // 50 ms lead + 100 ms sound + 200 ms tail at 1 kHz.
-        assert_eq!(out.samples.len(), 350);
-        assert_eq!(out.samples[50], 5000);
-        assert_eq!(out.samples[49], 0);
+        // 100 ms lead + 100 ms sound + 200 ms tail at 1 kHz.
+        assert_eq!(out.samples.len(), 400);
+        assert_eq!(out.samples[100], 5000);
+        assert_eq!(out.samples[99], 0);
     }
 
     #[test]
@@ -436,7 +446,7 @@ mod tests {
             channels: 2,
         });
         assert_eq!(out.samples.len() % 2, 0);
-        assert_eq!(out.samples.len(), 2 * 51);
+        assert_eq!(out.samples.len(), 2 * 101);
     }
 
     /// Renders with the real Windows voice through the command the engine

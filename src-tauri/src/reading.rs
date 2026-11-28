@@ -246,11 +246,14 @@ impl Slot {
         generation == self.generation
     }
 
-    /// Forget the reading `id` if it is still the current one.
-    pub fn clear(&mut self, id: u64) {
-        if self.current.as_ref().is_some_and(|r| r.id == id) {
+    /// Forget the reading `id` if it is still the current one. False if a
+    /// stop or a newer reading replaced it first.
+    pub fn clear(&mut self, id: u64) -> bool {
+        let current = self.current.as_ref().is_some_and(|r| r.id == id);
+        if current {
             self.current = None;
         }
+        current
     }
 }
 
@@ -466,7 +469,7 @@ mod tests {
         let b = slot.install(second, idle_reading).unwrap();
         assert!(b.is_active());
         // The first reading finishing late doesn't clear the second.
-        slot.clear(a.id);
+        assert!(!slot.clear(a.id));
         assert_eq!(slot.current().map(|r| r.id), Some(b.id));
         slot.stop();
         assert!(!b.is_active());
