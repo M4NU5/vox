@@ -1,21 +1,22 @@
 //! Audio output for readings: plays a PCM timeline through rodio.
 
 use std::sync::mpsc::{self, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-use rodio::{OutputStream, Sink};
+use rodio::{OutputStream, OutputStreamHandle, Sink};
 
 use crate::narrator::Output;
 use crate::timeline::{Shared, TimelineSource};
 
 enum AudioCmd {
-    Play(Arc<Shared>),
+    /// Play, then say whether it started.
+    Play(Arc<Shared>, Sender<Result<(), String>>),
     Stop,
 }
 
 /// Owns the audio output thread.
 pub struct Player {
-    audio_tx: Mutex<Sender<AudioCmd>>,
+    audio_tx: Sender<AudioCmd>,
 }
 
 impl Player {
@@ -23,33 +24,41 @@ impl Player {
         let (tx, rx) = mpsc::channel::<AudioCmd>();
 
         // Dedicated audio thread: the rodio OutputStream is not Send, so it must
-        // live entirely on one thread. Commands arrive over the channel.
+        // live entirely on one thread. Commands arrive over the channel. The
+        // device is opened up front, and again on a later play if that
+        // failed, so plugging in headphones after launch works.
         std::thread::spawn(move || {
-            let stream = OutputStream::try_default();
-            let (_stream, handle) = match stream {
-                Ok(s) => s,
-                Err(e) => {
-                    log::error!("audio output unavailable: {e}");
-                    return;
-                }
-            };
+            let mut output = open_output();
             let mut current: Option<Sink> = None;
             while let Ok(cmd) = rx.recv() {
                 match cmd {
-                    AudioCmd::Play(shared) => {
+                    AudioCmd::Play(shared, started) => {
                         if let Some(s) = current.take() {
                             s.stop();
                         }
-                        match Sink::try_new(&handle) {
+                        if output.is_none() {
+                            output = open_output();
+                        }
+                        let sink = output
+                            .as_ref()
+                            .ok_or_else(|| "no audio device".to_string())
+                            .and_then(|(_, handle)| {
+                                Sink::try_new(handle).map_err(|e| e.to_string())
+                            });
+                        let result = match sink {
                             Ok(sink) => {
                                 sink.append(TimelineSource::new(shared));
                                 current = Some(sink);
+                                Ok(())
                             }
                             Err(e) => {
                                 log::error!("create sink: {e}");
-                                shared.with(|t| t.stop());
+                                // A broken stream is reopened next time.
+                                output = None;
+                                Err(format!("audio output unavailable: {e}"))
                             }
-                        }
+                        };
+                        let _ = started.send(result);
                     }
                     AudioCmd::Stop => {
                         if let Some(s) = current.take() {
@@ -60,24 +69,30 @@ impl Player {
             }
         });
 
-        Player {
-            audio_tx: Mutex::new(tx),
-        }
+        Player { audio_tx: tx }
     }
 
     fn send(&self, cmd: AudioCmd) -> Result<(), String> {
         self.audio_tx
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
             .send(cmd)
             .map_err(|_| "audio output unavailable".to_string())
     }
 }
 
+fn open_output() -> Option<(OutputStream, OutputStreamHandle)> {
+    OutputStream::try_default()
+        .map_err(|e| log::error!("audio output unavailable: {e}"))
+        .ok()
+}
+
 impl Output for Player {
     /// Audio appended to the timeline later is picked up as playback reaches it.
     fn play(&self, shared: Arc<Shared>) -> Result<(), String> {
-        self.send(AudioCmd::Play(shared))
+        let (started, result) = mpsc::channel();
+        self.send(AudioCmd::Play(shared, started))?;
+        result
+            .recv()
+            .map_err(|_| "audio output unavailable".to_string())?
     }
 
     fn stop(&self) {

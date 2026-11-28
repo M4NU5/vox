@@ -102,7 +102,11 @@ impl Reading {
                 }
                 Err(e) => {
                     self.shared.with(|t| t.complete());
-                    self.wait_until_finished();
+                    // Stopped before the audio made so far ran out: whoever
+                    // stopped it has moved on, so the failure is old news.
+                    if !self.wait_until_finished() {
+                        return Outcome::Stopped;
+                    }
                     return Outcome::Failed(e);
                 }
             }
@@ -235,6 +239,11 @@ impl Slot {
 
     pub fn current(&self) -> Option<Arc<Reading>> {
         self.current.clone()
+    }
+
+    /// No stop (or newer start) has happened since `generation`.
+    pub fn is_current(&self, generation: u64) -> bool {
+        generation == self.generation
     }
 
     /// Forget the reading `id` if it is still the current one.

@@ -57,11 +57,11 @@ impl narrator::Engine for ChunkEngine {
     }
 
     /// Cloud requests can't be aborted, and Kokoro's are left to finish so
-    /// the engine stays warm. Their result is discarded instead. The system
-    /// voice's chunks are short and finish on their own.
+    /// the engine stays warm. Their result is discarded instead.
     fn interrupter(&self) -> Option<Interrupt> {
         match self {
             ChunkEngine::Piper(e) => Some(Box::new(e.killer())),
+            ChunkEngine::Local(e) => Some(Box::new(e.killer())),
             _ => None,
         }
     }

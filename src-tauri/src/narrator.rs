@@ -28,9 +28,11 @@ pub trait Engine: Send + 'static {
     }
 }
 
-/// Where a reading's audio is played.
+/// Where a reading's audio is played. Called with the Narrator's lock held,
+/// so it must not call back into the Narrator.
 pub trait Output: Send + Sync {
-    /// Play `shared` from its cursor, replacing anything playing.
+    /// Play `shared` from its cursor, replacing anything playing. An error
+    /// means nothing will be heard.
     fn play(&self, shared: Arc<Shared>) -> Result<(), String>;
     fn stop(&self);
 }
@@ -88,6 +90,11 @@ impl Narrator {
 
         let mut engine = match open() {
             Ok(engine) => engine,
+            // A stop or newer read since makes this failure old news.
+            Err(e) if !self.slot().is_current(generation) => {
+                latency::cancel(trace);
+                return log::info!("engine failed to open after the read was cancelled: {e}");
+            }
             Err(e) => return self.fail(trace, &e),
         };
         latency::mark(trace, Stage::Open);
@@ -153,8 +160,9 @@ impl Narrator {
         self.listener.changed();
     }
 
-    /// The reading still playing, paused or loading, if any.
-    pub fn current(&self) -> Option<Arc<Reading>> {
+    /// The reading still playing, paused or loading, if any. Private: its
+    /// `stop` would get around the Output and the Listener.
+    fn current(&self) -> Option<Arc<Reading>> {
         let current = self.slot().current();
         current.filter(|r| r.is_active())
     }
@@ -267,6 +275,7 @@ mod tests {
     #[derive(Clone, Default)]
     struct FakeOutput {
         played: Arc<Mutex<Vec<Arc<Shared>>>>,
+        events: Arc<Mutex<Vec<&'static str>>>,
         broken: Arc<AtomicBool>,
     }
 
@@ -276,9 +285,12 @@ mod tests {
                 return Err("audio output unavailable".into());
             }
             self.played.lock().unwrap().push(shared);
+            self.events.lock().unwrap().push("play");
             Ok(())
         }
-        fn stop(&self) {}
+        fn stop(&self) {
+            self.events.lock().unwrap().push("stop");
+        }
     }
 
     impl FakeOutput {
@@ -421,14 +433,77 @@ mod tests {
     }
 
     #[test]
-    fn listener_hears_starts_and_ends() {
+    fn listener_hears_each_start_and_end_once() {
         let (n, output, recorder) = narrator();
+        let changes = || recorder.changes.load(Ordering::SeqCst);
         n.read(TEXT, fake, TraceId::NONE);
-        let after_start = recorder.changes.load(Ordering::SeqCst);
-        assert!(after_start >= 1);
+        assert_eq!(changes(), 1);
         output.drain();
-        assert!(eventually(
-            || recorder.changes.load(Ordering::SeqCst) > after_start
-        ));
+        assert!(eventually(|| changes() == 2));
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(changes(), 2);
+    }
+
+    #[test]
+    fn output_hears_stop_before_play_and_stop_after() {
+        let (n, output, _recorder) = narrator();
+        n.read(TEXT, fake, TraceId::NONE);
+        n.stop();
+        assert_eq!(*output.events.lock().unwrap(), ["stop", "play", "stop"]);
+    }
+
+    #[test]
+    fn a_read_replaced_while_its_engine_opens_reports_nothing() {
+        let (n, _output, recorder) = narrator();
+        let (opening_tx, opening_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let reader = n.clone();
+        let first = std::thread::spawn(move || {
+            let open = move || {
+                opening_tx.send(()).unwrap();
+                release_rx.recv().unwrap();
+                Err::<Fake, _>("download failed".into())
+            };
+            reader.read(TEXT, open, TraceId::NONE);
+        });
+        opening_rx.recv_timeout(WAIT).unwrap();
+        n.read("The newer read.", fake, TraceId::NONE);
+        let newer = n.current().unwrap().id;
+        release_tx.send(()).unwrap();
+        first.join().unwrap();
+        assert!(recorder.failures().is_empty());
+        assert_eq!(n.current().map(|r| r.id), Some(newer));
+        n.stop();
+    }
+
+    /// A listener that asks the Narrator about itself, as the app's does.
+    struct Curious(Arc<std::sync::OnceLock<Weak<Narrator>>>, Arc<AtomicUsize>);
+
+    impl Listener for Curious {
+        fn changed(&self) {
+            let n = self.0.get().and_then(Weak::upgrade).unwrap();
+            let _ = (n.is_active(), n.peek());
+            self.1.fetch_add(1, Ordering::SeqCst);
+        }
+        fn failed(&self, _: &str) {
+            let n = self.0.get().and_then(Weak::upgrade).unwrap();
+            let _ = n.is_active();
+        }
+    }
+
+    #[test]
+    fn a_listener_may_call_back_into_the_narrator() {
+        let cell = Arc::new(std::sync::OnceLock::new());
+        let calls = Arc::new(AtomicUsize::new(0));
+        let output = FakeOutput::default();
+        let n = Narrator::new(output.clone(), Curious(cell.clone(), calls.clone()));
+        cell.set(Arc::downgrade(&n)).unwrap();
+        n.read(TEXT, fake, TraceId::NONE);
+        n.read(TEXT, || Err::<Fake, _>("no voice".into()), TraceId::NONE);
+        n.read(TEXT, fake, TraceId::NONE);
+        output.drain();
+        assert!(eventually(|| !n.is_active()));
+        n.stop();
+        assert!(calls.load(Ordering::SeqCst) >= 4);
     }
 }
