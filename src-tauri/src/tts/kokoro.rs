@@ -17,8 +17,9 @@ use vox_engine::{kokoro_lexicon, Client};
 use super::warm::KeepWarm;
 use crate::download;
 use crate::latency::{self, Stage, TraceId};
-use crate::settings::Settings;
+use crate::settings::{Provider, Settings};
 use crate::timeline::Pcm;
+use crate::voice::Voice;
 
 /// How long an unused engine stays loaded.
 const KEEP_WARM: Duration = Duration::from_secs(10 * 60);
@@ -46,15 +47,15 @@ fn opening() -> std::sync::MutexGuard<'static, ()> {
     OPENING.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Start an engine ahead of a likely reading, unless a fitting one is warm.
-/// It loads the model in the background and waits, warm, for the reading.
-/// Never downloads the model.
-pub fn prepare(settings: &Settings) {
+/// Start an engine for `voice` ahead of a likely reading, unless a fitting
+/// one is warm. It loads the model in the background and waits, warm, for
+/// the reading. Never downloads the model.
+pub fn prepare(voice: &str) {
     if !download::kokoro_model_installed() {
         return;
     }
     if let (Ok(exe), Ok(model)) = (engine_exe(), download::kokoro_model_dir()) {
-        prepare_local(&exe, &model, &settings.kokoro_voice);
+        prepare_local(&exe, &model, voice);
     }
 }
 
@@ -142,7 +143,7 @@ impl Engine {
         Engine {
             loaded: Some(loaded),
             voice: voice.to_string(),
-            speed: super::speed_param(speed, 0.5, 2.0) as f32,
+            speed: Voice::from(Provider::Kokoro).speed(speed) as f32,
             failed: false,
         }
     }

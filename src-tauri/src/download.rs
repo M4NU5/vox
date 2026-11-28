@@ -352,8 +352,13 @@ fn extract_targz(archive: &Path, dest: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// One Piper download at a time: the settings button and a reading can both
+/// ask for the engine or a voice, and would write the same temp file.
+static PIPER_LOCK: Mutex<()> = Mutex::new(());
+
 /// Ensure the Piper engine binary is present, downloading it if needed.
 pub fn ensure_engine(app: &AppHandle) -> Result<PathBuf, String> {
+    let _one_at_a_time = PIPER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(exe) = installed_exe() {
         return Ok(exe);
     }
@@ -392,6 +397,7 @@ fn voice_url(voice: &PiperVoice) -> String {
 
 /// Ensure the given voice model is present, downloading it if needed.
 pub fn ensure_voice(app: &AppHandle, key: &str) -> Result<PathBuf, String> {
+    let _one_at_a_time = PIPER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let (onnx, json) = voice_files(key)?;
     if onnx.exists() && json.exists() {
         return Ok(onnx);

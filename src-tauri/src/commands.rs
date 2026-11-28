@@ -8,16 +8,11 @@ use crate::download;
 use crate::reader::{self, AppState};
 use crate::settings::{self, Provider, Settings};
 use crate::tts::{self, SAMPLE_TEXT};
+use crate::voice::{Readiness, Voice};
 
-fn parse_provider(s: &str) -> Result<Provider, String> {
-    match s {
-        "openai" => Ok(Provider::Openai),
-        "elevenlabs" => Ok(Provider::Elevenlabs),
-        "piper" => Ok(Provider::Piper),
-        "kokoro" => Ok(Provider::Kokoro),
-        "local" => Ok(Provider::Local),
-        other => Err(format!("unknown provider: {other}")),
-    }
+/// True unless the provider needs an API key and has none.
+fn key_ready(provider: Provider) -> bool {
+    Voice::from(provider).readiness() != Readiness::NeedsKey
 }
 
 #[derive(Serialize)]
@@ -34,8 +29,8 @@ pub fn get_settings(state: State<AppState>) -> Settings {
 #[tauri::command]
 pub fn get_provider_status() -> ProviderStatus {
     ProviderStatus {
-        has_openai: settings::has_api_key(Provider::Openai),
-        has_elevenlabs: settings::has_api_key(Provider::Elevenlabs),
+        has_openai: key_ready(Provider::Openai),
+        has_elevenlabs: key_ready(Provider::Elevenlabs),
     }
 }
 
@@ -70,15 +65,13 @@ pub fn save_settings(app: AppHandle, state: State<AppState>, new: Settings) -> R
 }
 
 #[tauri::command]
-pub fn set_api_key(provider: String, key: String) -> Result<(), String> {
-    let provider = parse_provider(&provider)?;
+pub fn set_api_key(provider: Provider, key: String) -> Result<(), String> {
     settings::set_api_key(provider, &key)
 }
 
 #[tauri::command]
-pub fn has_api_key(provider: String) -> Result<bool, String> {
-    let provider = parse_provider(&provider)?;
-    Ok(settings::has_api_key(provider))
+pub fn has_api_key(provider: Provider) -> Result<bool, String> {
+    Ok(key_ready(provider))
 }
 
 #[tauri::command]
@@ -113,9 +106,10 @@ pub struct PiperStatus {
 
 #[tauri::command]
 pub fn piper_status(voice: String) -> PiperStatus {
+    let install = Voice::new(Provider::Piper, &voice).install();
     PiperStatus {
-        engine: download::installed_exe().is_some(),
-        voice: download::voice_installed(&voice),
+        engine: install.engine,
+        voice: install.data,
     }
 }
 
@@ -148,9 +142,10 @@ pub struct KokoroStatus {
 
 #[tauri::command]
 pub fn kokoro_status() -> KokoroStatus {
+    let install = Voice::from(Provider::Kokoro).install();
     KokoroStatus {
-        engine: tts::kokoro::engine_exe().is_ok(),
-        model: download::kokoro_model_installed(),
+        engine: install.engine,
+        model: install.data,
     }
 }
 

@@ -14,8 +14,9 @@ use std::sync::{Arc, Mutex};
 use tauri::AppHandle;
 
 use crate::download;
-use crate::settings::Settings;
+use crate::settings::{Provider, Settings};
 use crate::timeline::Pcm;
+use crate::voice::Voice;
 
 /// Stderr lines kept for error messages.
 const STDERR_TAIL: usize = 8;
@@ -51,7 +52,7 @@ impl Engine {
         std::fs::create_dir_all(&out_dir).map_err(|e| format!("Piper temp dir: {e}"))?;
 
         // Piper uses length_scale as the inverse of speed (higher = slower).
-        let speed = speed.clamp(0.5, 2.0);
+        let speed = Voice::from(Provider::Piper).speed(speed) as f32;
         let length_scale = (1.0 / speed).to_string();
 
         let mut cmd = Command::new(exe);

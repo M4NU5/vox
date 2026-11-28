@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
+use crate::voice::Voice;
+
 /// The bundle identifier this build runs as. Vox Dev has its own, so its
 /// settings, downloads, log and keychain entries stay apart from the installed
 /// app. Also the keychain service name.
@@ -36,17 +38,6 @@ pub enum Provider {
     Kokoro,
     /// Built-in operating-system voice.
     Local,
-}
-
-impl Provider {
-    /// Keychain account name used to store this provider's key.
-    pub fn key_account(self) -> Option<&'static str> {
-        match self {
-            Provider::Openai => Some("openai_api_key"),
-            Provider::Elevenlabs => Some("elevenlabs_api_key"),
-            Provider::Piper | Provider::Kokoro | Provider::Local => None,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -195,7 +186,7 @@ fn entry(account: &str) -> Result<keyring::Entry, String> {
 
 /// Store (or clear, if `key` is empty) a provider's API key in the OS keychain.
 pub fn set_api_key(provider: Provider, key: &str) -> Result<(), String> {
-    let account = match provider.key_account() {
+    let account = match Voice::from(provider).key_account() {
         Some(a) => a,
         None => return Ok(()),
     };
@@ -213,19 +204,9 @@ pub fn set_api_key(provider: Provider, key: &str) -> Result<(), String> {
 
 /// Retrieve a provider's API key from the OS keychain, if present.
 pub fn get_api_key(provider: Provider) -> Option<String> {
-    let account = provider.key_account()?;
+    let account = Voice::from(provider).key_account()?;
     let entry = entry(account).ok()?;
     entry.get_password().ok()
-}
-
-/// Whether a key is stored for the provider (always true for the local voice).
-pub fn has_api_key(provider: Provider) -> bool {
-    match provider {
-        Provider::Piper | Provider::Kokoro | Provider::Local => true,
-        _ => get_api_key(provider)
-            .map(|k| !k.trim().is_empty())
-            .unwrap_or(false),
-    }
 }
 
 #[cfg(test)]
