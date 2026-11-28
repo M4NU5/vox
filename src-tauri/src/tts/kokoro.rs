@@ -143,7 +143,7 @@ impl Engine {
         Engine {
             loaded: Some(loaded),
             voice: voice.to_string(),
-            speed: Voice::from(Provider::Kokoro).speed(speed) as f32,
+            speed: Voice::from(Provider::Kokoro).rounded_speed(speed) as f32,
             failed: false,
         }
     }

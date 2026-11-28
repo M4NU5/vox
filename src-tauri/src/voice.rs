@@ -144,15 +144,19 @@ impl<'a> Voice<'a> {
         facts(self.provider).speeds.map(|(min, max)| min..=max)
     }
 
-    /// `speed` clamped to [`Voice::speed_range`], rounded to the slider's
-    /// precision so a request carries 1.2 rather than f32 noise like
-    /// 1.2000000476837158.
-    pub fn speed(&self, speed: f32) -> f64 {
-        let speed = match self.speed_range() {
+    /// `speed` clamped to [`Voice::speed_range`]. The system voice's is
+    /// left as it is.
+    pub fn clamped_speed(&self, speed: f32) -> f32 {
+        match self.speed_range() {
             Some(range) => speed.clamp(*range.start(), *range.end()),
             None => speed,
-        };
-        (f64::from(speed) * 100.0).round() / 100.0
+        }
+    }
+
+    /// [`Voice::clamped_speed`], rounded to the slider's precision so a
+    /// request carries 1.2 rather than f32 noise like 1.2000000476837158.
+    pub fn rounded_speed(&self, speed: f32) -> f64 {
+        (f64::from(self.clamped_speed(speed)) * 100.0).round() / 100.0
     }
 
     /// Whether the reading should be normalised: only English Piper and
@@ -335,14 +339,19 @@ mod tests {
     }
 
     #[test]
-    fn speed_is_clamped_to_the_range_and_rounded() {
-        assert_eq!(Voice::from(Openai).speed(9.0), 4.0);
-        assert_eq!(Voice::from(Openai).speed(0.1), 0.25);
-        assert_eq!(Voice::from(Openai).speed(1.05), 1.05);
-        assert_eq!(Voice::from(Elevenlabs).speed(2.0), 1.2);
-        assert_eq!(Voice::from(Elevenlabs).speed(1.2), 1.2);
-        assert_eq!(Voice::from(Piper).speed(0.1), 0.5);
-        assert_eq!(Voice::from(Kokoro).speed(1.4), 1.4);
+    fn speed_is_clamped_to_the_range_and_rounded_for_requests() {
+        assert_eq!(Voice::from(Openai).rounded_speed(9.0), 4.0);
+        assert_eq!(Voice::from(Openai).rounded_speed(0.1), 0.25);
+        assert_eq!(Voice::from(Openai).rounded_speed(1.05), 1.05);
+        assert_eq!(Voice::from(Elevenlabs).rounded_speed(2.0), 1.2);
+        assert_eq!(Voice::from(Elevenlabs).rounded_speed(1.2), 1.2);
+        assert_eq!(Voice::from(Piper).rounded_speed(0.1), 0.5);
+        assert_eq!(Voice::from(Kokoro).rounded_speed(1.4), 1.4);
+        assert_eq!(Voice::from(Kokoro).rounded_speed(1.234), 1.23);
+        // Piper takes the speed unrounded, and the system voice unclamped.
+        assert_eq!(Voice::from(Piper).clamped_speed(1.234), 1.234);
+        assert_eq!(Voice::from(Piper).clamped_speed(9.0), 2.0);
+        assert_eq!(Voice::from(Local).clamped_speed(9.0), 9.0);
     }
 
     #[test]

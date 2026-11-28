@@ -52,7 +52,7 @@ impl Engine {
         std::fs::create_dir_all(&out_dir).map_err(|e| format!("Piper temp dir: {e}"))?;
 
         // Piper uses length_scale as the inverse of speed (higher = slower).
-        let speed = Voice::from(Provider::Piper).speed(speed) as f32;
+        let speed = Voice::from(Provider::Piper).clamped_speed(speed);
         let length_scale = (1.0 / speed).to_string();
 
         let mut cmd = Command::new(exe);
