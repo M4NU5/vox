@@ -8,7 +8,7 @@
     "dev": "tauri dev",
     "build": "tauri build",
     "tauri": "tauri",
-    "icon": "tauri icon src-tauri/icons/icon-source.png"
+    "icon": "tauri icon src-tauri/icons/icon.svg"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.1.0"

@@ -186,7 +186,7 @@ voxtray/
 │   │   ├── src/client.rs    # the app's side of it
 │   │   ├── src/main.rs      # the engine binary
 │   │   └── src/kokoro.rs    # Kokoro via sherpa-onnx
-│   ├── icons/               # generated from icon-source.png
+│   ├── icons/               # generated from icon.svg and tray-*.svg
 │   ├── capabilities/        # Tauri permission grants
 │   ├── tauri.conf.json
 │   ├── tauri.dev.conf.json  # Vox Dev identity overlay
@@ -209,11 +209,22 @@ This works in virtually any app or website without per-app integrations.
 
 ## Regenerating icons
 
-Edit `src-tauri/icons/generate_icon.py` (requires Python + Pillow), then:
+The app icon is the Faders mark: five rounded bars set in a V, white on a
+dark tile. Edit `src-tauri/icons/icon.svg`, then:
 
 ```bash
-python src-tauri/icons/generate_icon.py     # writes icon-source.png
 npm run icon                                 # regenerates the platform set
+```
+
+The tray shows the bare mark with no tile, in white on a dark taskbar and
+black on a light one (`src/tray_icon.rs`). Each is a 32 px PNG rendered from
+its SVG:
+
+```bash
+for c in white black; do
+  npx tauri icon src-tauri/icons/tray-$c.svg -p 32 -o /tmp/tray-$c
+  cp /tmp/tray-$c/32x32.png src-tauri/icons/tray-$c.png
+done
 ```
 
 ## Releasing

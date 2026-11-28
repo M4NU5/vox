@@ -15,6 +15,7 @@ mod reading;
 mod settings;
 mod tap_key;
 mod timeline;
+mod tray_icon;
 mod tts;
 mod voice;
 
@@ -151,6 +152,8 @@ pub(crate) fn show_main(app: &AppHandle) {
     }
 }
 
+const TRAY_ID: &str = "main-tray";
+
 fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     let read_i = MenuItem::with_id(app, "read", "Read selection", true, None::<&str>)?;
     let pause_i = MenuItem::with_id(app, "pause", "Pause / Resume", true, None::<&str>)?;
@@ -163,13 +166,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
         &[&read_i, &pause_i, &stop_i, &sep, &settings_i, &quit_i],
     )?;
 
-    let icon = app
-        .default_window_icon()
-        .cloned()
-        .expect("bundled window icon");
-
-    TrayIconBuilder::with_id("main-tray")
-        .icon(icon)
+    tray_icon::apply(TrayIconBuilder::with_id(TRAY_ID))
         .tooltip(&app.package_info().name)
         .menu(&menu)
         .show_menu_on_left_click(false)
