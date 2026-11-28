@@ -3,7 +3,9 @@
 
 use tauri::image::Image;
 use tauri::tray::TrayIconBuilder;
-use tauri::{AppHandle, Runtime};
+#[cfg(windows)]
+use tauri::AppHandle;
+use tauri::Runtime;
 
 const WHITE: &[u8] = include_bytes!("../icons/tray-white.png");
 const BLACK: &[u8] = include_bytes!("../icons/tray-black.png");
@@ -22,14 +24,18 @@ pub fn apply<R: Runtime>(builder: TrayIconBuilder<R>) -> TrayIconBuilder<R> {
     builder.icon(image(light_taskbar()))
 }
 
-/// Swap the mark after the user changes the Windows colour mode.
+/// Match the mark to the taskbar again. The pill calls this when a Windows
+/// setting changes, which covers the user switching light and dark mode.
+#[cfg(windows)]
 pub fn refresh<R: Runtime>(app: &AppHandle<R>) {
-    #[cfg(windows)]
     if let Some(tray) = app.tray_by_id(crate::TRAY_ID) {
-        let _ = tray.set_icon(Some(image(light_taskbar())));
+        let light = light_taskbar();
+        log::info!(
+            "tray mark for a {} taskbar",
+            if light { "light" } else { "dark" }
+        );
+        let _ = tray.set_icon(Some(image(light)));
     }
-    #[cfg(not(windows))]
-    let _ = app;
 }
 
 /// Whether the Windows taskbar is light. It follows "Choose your default

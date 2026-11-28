@@ -87,6 +87,8 @@ pub struct Hooks {
     pub snapshot: Box<dyn Fn() -> Snapshot + Send + Sync>,
     pub act: Box<dyn Fn(Action) + Send + Sync>,
     pub tooltip: Box<dyn Fn(Button, bool) -> (String, String) + Send + Sync>,
+    /// A system setting changed, such as light or dark mode.
+    pub settings_changed: Box<dyn Fn() + Send + Sync>,
 }
 
 static HOOKS: OnceLock<Hooks> = OnceLock::new();
@@ -97,7 +99,7 @@ static PILL_STATE: Mutex<Option<Pill>> = Mutex::new(None);
 
 /// Starts the pill for the app.
 pub fn start(app: AppHandle) -> Result<(), String> {
-    let (a, b, c) = (app.clone(), app.clone(), app);
+    let (a, b, c, d) = (app.clone(), app.clone(), app.clone(), app);
     install(Hooks {
         snapshot: Box::new(move || snapshot(&a)),
         act: Box::new(move |action| act(&b, action)),
@@ -105,6 +107,9 @@ pub fn start(app: AppHandle) -> Result<(), String> {
             let (label, key) = super::tooltip(button, paused, &settings(&c));
             (label.to_string(), key)
         }),
+        // The pill is the app's only top-level window that always exists,
+        // so it hears the colour mode broadcast for the tray.
+        settings_changed: Box::new(move || crate::tray_icon::refresh(&d)),
     })
 }
 
@@ -983,6 +988,12 @@ unsafe extern "system" fn window_proc(
             0
         }
         WM_MOUSEACTIVATE => MA_NOACTIVATE as LRESULT,
+        WM_SETTINGCHANGE => {
+            if let Some(hooks) = HOOKS.get() {
+                (hooks.settings_changed)();
+            }
+            unsafe { DefWindowProcW(window, message, wparam, lparam) }
+        }
         _ => unsafe { DefWindowProcW(window, message, wparam, lparam) },
     }
 }
@@ -1187,6 +1198,7 @@ mod desktop_tests {
             }),
             act: Box::new(move |action| lock(&p).push(action)),
             tooltip: Box::new(|_, _| ("Pause".into(), "Right Ctrl".into())),
+            settings_changed: Box::new(|| {}),
         })
         .unwrap();
         let foreground = unsafe { GetForegroundWindow() };

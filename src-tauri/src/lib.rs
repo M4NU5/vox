@@ -264,14 +264,11 @@ pub fn run() {
             Ok(())
         })
         // Closing the window hides it to the tray instead of quitting.
-        .on_window_event(|window, event| match event {
-            WindowEvent::CloseRequested { api, .. } => {
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
                 let _ = window.hide();
             }
-            // Windows sends this when the colour mode changes.
-            WindowEvent::ThemeChanged(_) => tray_icon::refresh(window.app_handle()),
-            _ => {}
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_settings,
