@@ -12,6 +12,8 @@ The words the code and its reviews use for Vox's domain.
 
 **Provider**: the speech backend chosen in Settings: `openai`, `elevenlabs`, `piper`, `kokoro` or `local`.
 
+**Voice**: a Provider plus the voice chosen for it. Answers what that voice can do: its API key, speeds, whether text is normalised, early start. (`voice.rs`)
+
 **Engine**: an opened Provider that turns one Chunk into audio (`ChunkEngine`). Every Provider has one.
 
 **System voice**: the operating system's own voice (SAPI on Windows, `say` on macOS, espeak on Linux). In code it is the `local` Provider. It renders each Chunk to a WAV file, so it plays as a Reading like the others.
