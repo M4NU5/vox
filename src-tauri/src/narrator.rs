@@ -51,7 +51,6 @@ pub trait Listener: Send + Sync {
 }
 
 /// What the reading pill needs to draw a frame.
-#[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Peek {
     pub state: State,
@@ -205,7 +204,6 @@ impl Narrator {
     }
 
     /// The current reading's state, without waking its synthesis worker.
-    #[cfg_attr(not(windows), allow(dead_code))]
     pub fn peek(&self) -> Option<Peek> {
         let reading = self.slot().current()?;
         let shared = &reading.shared;

@@ -19,6 +19,20 @@
         "resizable": true,
         "center": true,
         "visible": true
+      },
+      {
+        "label": "popup",
+        "url": "popup.html",
+        "title": "Vox",
+        "width": 340,
+        "height": 360,
+        "decorations": false,
+        "resizable": false,
+        "skipTaskbar": true,
+        "alwaysOnTop": true,
+        "shadow": true,
+        "focus": false,
+        "visible": false
       }
     ],
     "security": {

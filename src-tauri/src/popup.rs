@@ -1,0 +1,340 @@
+//! The tray popup: a small window above the tray icon, opened with a left
+//! click. It shows the reading and the voice and speed you change daily.
+//! Settings has the rest. Its page is `src/popup.html`, and its window is
+//! declared in `tauri.conf.json`, hidden until the first click.
+//!
+//! It closes on Esc, when it loses focus, or on a second click of the icon.
+//! The click that closes it also takes its focus away first, so the icon
+//! remembers that and doesn't open it again.
+
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use tauri::{AppHandle, LogicalSize, Manager, PhysicalPosition, Rect, WebviewWindow};
+
+pub const LABEL: &str = "popup";
+
+/// The window's width, in logical pixels, as in the design.
+const WIDTH: f64 = 340.0;
+/// Space between the popup and the taskbar or the screen edge.
+const GAP: f64 = 12.0;
+/// A hide this recent counts as part of the click on the icon.
+const CLICK_CLOSES: Duration = Duration::from_millis(400);
+
+/// A rectangle in physical pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Area {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+}
+
+impl Area {
+    fn right(self) -> i32 {
+        self.x + self.w
+    }
+    fn bottom(self) -> i32 {
+        self.y + self.h
+    }
+}
+
+/// Where the popup's top left goes, for a tray `icon` beside the monitor's
+/// `work` area (the screen minus the taskbar). It sits against the taskbar
+/// on whichever edge that is, lined up with the icon, and stays inside the
+/// work area. An icon inside the work area (an auto-hidden taskbar) gets the
+/// popup above it, or below it near the top of the screen.
+pub fn place(icon: Area, work: Area, w: i32, h: i32, gap: i32) -> (i32, i32) {
+    let (cx, cy) = (icon.x + icon.w / 2, icon.y + icon.h / 2);
+    let (x, y) = if icon.y >= work.bottom() {
+        (cx - w / 2, work.bottom() - gap - h)
+    } else if icon.bottom() <= work.y {
+        (cx - w / 2, work.y + gap)
+    } else if icon.right() <= work.x {
+        (work.x + gap, cy - h / 2)
+    } else if icon.x >= work.right() {
+        (work.right() - gap - w, cy - h / 2)
+    } else if icon.y - gap - h >= work.y + gap {
+        (cx - w / 2, icon.y - gap - h)
+    } else {
+        (cx - w / 2, icon.bottom() + gap)
+    };
+    (
+        clamp(x, work.x + gap, work.right() - gap - w),
+        clamp(y, work.y + gap, work.bottom() - gap - h),
+    )
+}
+
+/// `v` within `lo..=hi`, or `lo` when the popup is bigger than the space.
+fn clamp(v: i32, lo: i32, hi: i32) -> i32 {
+    v.min(hi).max(lo)
+}
+
+struct Popup {
+    /// The icon it was opened from, for placing it again when it resizes.
+    icon: Option<Rect>,
+    /// The page's height, in logical pixels, as it last reported it.
+    height: f64,
+    hidden_at: Option<Instant>,
+    /// The click on the icon now in progress closes the popup.
+    click_closes: bool,
+}
+
+static POPUP: Mutex<Popup> = Mutex::new(Popup {
+    icon: None,
+    height: 360.0,
+    hidden_at: None,
+    click_closes: false,
+});
+
+fn state() -> std::sync::MutexGuard<'static, Popup> {
+    POPUP.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn window(app: &AppHandle) -> Option<WebviewWindow> {
+    app.get_webview_window(LABEL)
+}
+
+fn is_open(app: &AppHandle) -> bool {
+    window(app).is_some_and(|w| w.is_visible().unwrap_or(false))
+}
+
+/// The mouse went down on the tray icon. If the popup is open, or was open
+/// a moment ago (the press took its focus), this click closes it.
+pub fn icon_pressed(app: &AppHandle) {
+    let open = is_open(app);
+    let just_hidden = state()
+        .hidden_at
+        .is_some_and(|t| t.elapsed() < CLICK_CLOSES);
+    state().click_closes = open || just_hidden;
+    if open {
+        hide(app);
+    }
+}
+
+/// The mouse came up on the tray icon: open the popup, unless the press closed it.
+pub fn icon_released(app: &AppHandle, icon: Rect) {
+    if std::mem::take(&mut state().click_closes) {
+        return;
+    }
+    state().icon = Some(icon);
+    let Some(w) = window(app) else {
+        return;
+    };
+    fit(app);
+    let _ = w.show();
+    let _ = w.set_focus();
+}
+
+/// Hide the popup. Returns whether it was open.
+pub fn hide(app: &AppHandle) -> bool {
+    let Some(w) = window(app) else {
+        return false;
+    };
+    let open = w.is_visible().unwrap_or(false);
+    if open {
+        state().hidden_at = Some(Instant::now());
+        let _ = w.hide();
+    }
+    open
+}
+
+/// Hide the popup before a capture, and wait for its focus to go back to
+/// the app the selection is in, so the copy shortcut reaches that app.
+pub fn hide_for_capture(app: &AppHandle) {
+    if !hide(app) {
+        return;
+    }
+    let Some(w) = window(app) else {
+        return;
+    };
+    let deadline = Instant::now() + Duration::from_millis(300);
+    while w.is_focused().unwrap_or(false) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// The page's content is `height` logical pixels tall.
+pub fn set_height(app: &AppHandle, height: f64) {
+    state().height = height.clamp(80.0, 800.0);
+    if is_open(app) {
+        fit(app);
+    }
+}
+
+/// Size the window to the page and place it by the icon it was opened from.
+fn fit(app: &AppHandle) {
+    let (icon, height) = {
+        let s = state();
+        (s.icon, s.height)
+    };
+    let (Some(w), Some(icon)) = (window(app), icon) else {
+        return;
+    };
+    let size = LogicalSize::new(WIDTH, height);
+    let Some(pos) = position(app, icon, size) else {
+        let _ = w.set_size(size);
+        return;
+    };
+    // Moving to a monitor with another scale can resize the window, so
+    // move it first, then size it, then put its edge in place again.
+    let _ = w.set_position(pos);
+    let _ = w.set_size(size);
+    let _ = w.set_position(pos);
+}
+
+/// Where a popup of `size` goes for `icon`, in physical pixels.
+fn position(app: &AppHandle, icon: Rect, size: LogicalSize<f64>) -> Option<PhysicalPosition<i32>> {
+    // The tray reports physical pixels on Windows; the scale only matters elsewhere.
+    let probe = icon.position.to_physical::<f64>(1.0);
+    let monitor = app
+        .monitor_from_point(probe.x, probe.y)
+        .ok()
+        .flatten()
+        .or_else(|| app.primary_monitor().ok().flatten())?;
+    let scale = monitor.scale_factor();
+    let pos = icon.position.to_physical::<i32>(scale);
+    let isize = icon.size.to_physical::<i32>(scale);
+    let work = monitor.work_area();
+    let (x, y) = place(
+        Area {
+            x: pos.x,
+            y: pos.y,
+            w: isize.width,
+            h: isize.height,
+        },
+        Area {
+            x: work.position.x,
+            y: work.position.y,
+            w: work.size.width as i32,
+            h: work.size.height as i32,
+        },
+        (size.width * scale).round() as i32,
+        (size.height * scale).round() as i32,
+        (GAP * scale).round() as i32,
+    );
+    Some(PhysicalPosition::new(x, y))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const W: i32 = 340;
+    const H: i32 = 400;
+    const GAP: i32 = 12;
+    /// A 1920 × 1080 screen.
+    const SCREEN: Area = Area {
+        x: 0,
+        y: 0,
+        w: 1920,
+        h: 1080,
+    };
+
+    fn icon(x: i32, y: i32) -> Area {
+        Area { x, y, w: 24, h: 24 }
+    }
+
+    #[test]
+    fn bottom_taskbar_puts_it_above_the_icon() {
+        let work = Area { h: 1032, ..SCREEN };
+        let (x, y) = place(icon(1700, 1044), work, W, H, GAP);
+        assert_eq!((x, y), (1712 - W / 2, 1032 - GAP - H));
+    }
+
+    #[test]
+    fn an_icon_near_the_corner_keeps_it_on_screen() {
+        let work = Area { h: 1032, ..SCREEN };
+        let (x, _) = place(icon(1890, 1044), work, W, H, GAP);
+        assert_eq!(x, 1920 - GAP - W);
+    }
+
+    #[test]
+    fn top_taskbar_puts_it_below() {
+        let work = Area {
+            y: 48,
+            h: 1032,
+            ..SCREEN
+        };
+        let (x, y) = place(icon(1700, 12), work, W, H, GAP);
+        assert_eq!((x, y), (1712 - W / 2, 48 + GAP));
+    }
+
+    #[test]
+    fn left_taskbar_puts_it_beside_the_icon() {
+        let work = Area {
+            x: 60,
+            w: 1860,
+            ..SCREEN
+        };
+        let (x, y) = place(icon(18, 900), work, W, H, GAP);
+        assert_eq!(x, 60 + GAP);
+        // Centred on the icon would run past the bottom, so it is clamped.
+        assert_eq!(y, 1080 - GAP - H);
+        let (_, y) = place(icon(18, 500), work, W, H, GAP);
+        assert_eq!(y, 512 - H / 2);
+    }
+
+    #[test]
+    fn right_taskbar_puts_it_beside_the_icon() {
+        let work = Area { w: 1860, ..SCREEN };
+        let (x, y) = place(icon(1878, 40), work, W, H, GAP);
+        assert_eq!(x, 1860 - GAP - W);
+        assert_eq!(y, GAP);
+    }
+
+    #[test]
+    fn auto_hidden_taskbar_puts_it_above_or_below_the_icon() {
+        let (x, y) = place(icon(1700, 1050), SCREEN, W, H, GAP);
+        assert_eq!((x, y), (1712 - W / 2, 1050 - GAP - H));
+        let (_, y) = place(icon(1700, 6), SCREEN, W, H, GAP);
+        assert_eq!(y, 30 + GAP);
+    }
+
+    #[test]
+    fn a_second_monitor_uses_its_own_work_area() {
+        // A monitor left of the primary, with negative coordinates.
+        let work = Area {
+            x: -2560,
+            y: 0,
+            w: 2560,
+            h: 1392,
+        };
+        let (x, y) = place(icon(-300, 1404), work, W, H, GAP);
+        assert_eq!((x, y), (-288 - W / 2, 1392 - GAP - H));
+    }
+
+    #[test]
+    fn it_always_lands_inside_the_work_area() {
+        let works = [
+            Area { h: 1032, ..SCREEN },
+            Area {
+                y: 48,
+                h: 1032,
+                ..SCREEN
+            },
+            Area {
+                x: 60,
+                w: 1860,
+                ..SCREEN
+            },
+            Area { w: 1860, ..SCREEN },
+            SCREEN,
+        ];
+        for work in works {
+            for ix in (-30..1950).step_by(97) {
+                for iy in (-30..1110).step_by(53) {
+                    let (x, y) = place(icon(ix, iy), work, W, H, GAP);
+                    assert!(
+                        x >= work.x + GAP && x + W <= work.right() - GAP,
+                        "{work:?} {ix},{iy}"
+                    );
+                    assert!(
+                        y >= work.y + GAP && y + H <= work.bottom() - GAP,
+                        "{work:?} {ix},{iy}"
+                    );
+                }
+            }
+        }
+    }
+}
