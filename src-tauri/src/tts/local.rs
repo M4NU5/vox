@@ -91,12 +91,14 @@ impl Engine {
         let bytes = match bytes {
             Ok(bytes) => bytes,
             // espeak writes nothing for a chunk with nothing to say, like "---".
+            #[cfg(all(unix, not(target_os = "macos")))]
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                // Never played, so the rate doesn't matter.
                 return Ok(Pcm {
                     samples: Vec::new(),
                     sample_rate: 22_050,
                     channels: 1,
-                })
+                });
             }
             Err(e) => return Err(format!("read system voice audio: {e}")),
         };

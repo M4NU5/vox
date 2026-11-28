@@ -550,7 +550,10 @@ mod tests {
         let read = std::thread::spawn(move || reader.read(TEXT, fake, TraceId::NONE));
         waiting.recv_timeout(WAIT).unwrap();
         // The play waits with the lock released: the pill can still look.
-        let _ = n.peek();
+        let (peeked_tx, peeked) = mpsc::channel();
+        let pill = n.clone();
+        std::thread::spawn(move || peeked_tx.send(pill.peek().is_some()).unwrap());
+        assert_eq!(peeked.recv_timeout(WAIT), Ok(true), "peek blocked");
         n.stop();
         release.send(()).unwrap();
         read.join().unwrap();
@@ -569,5 +572,24 @@ mod tests {
         assert!(recorder.failures().is_empty());
         assert!(n.is_active(), "the newer reading is untouched");
         n.stop();
+    }
+
+    #[test]
+    fn a_newer_read_survives_an_older_play_failing_late() {
+        let (n, output, recorder) = narrator();
+        let (waiting_tx, waiting) = mpsc::channel();
+        let (release, release_rx) = mpsc::channel();
+        *output.hung.lock().unwrap() = Some((waiting_tx, release_rx));
+        let reader = n.clone();
+        let read = std::thread::spawn(move || reader.read(TEXT, fake, TraceId::NONE));
+        waiting.recv_timeout(WAIT).unwrap();
+        n.read(TEXT, fake, TraceId::NONE);
+        release.send(()).unwrap();
+        read.join().unwrap();
+        assert!(recorder.failures().is_empty(), "{:?}", recorder.failures());
+        assert!(n.is_active(), "the newer reading plays on");
+        assert!(output.drain() > 0);
+        assert!(eventually(|| !n.is_active()));
+        assert!(recorder.failures().is_empty());
     }
 }
