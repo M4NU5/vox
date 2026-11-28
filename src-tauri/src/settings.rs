@@ -38,17 +38,6 @@ pub enum Provider {
     Local,
 }
 
-impl Provider {
-    /// Keychain account name used to store this provider's key.
-    pub fn key_account(self) -> Option<&'static str> {
-        match self {
-            Provider::Openai => Some("openai_api_key"),
-            Provider::Elevenlabs => Some("elevenlabs_api_key"),
-            Provider::Piper | Provider::Kokoro | Provider::Local => None,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -216,16 +205,6 @@ pub fn get_api_key(provider: Provider) -> Option<String> {
     let account = provider.key_account()?;
     let entry = entry(account).ok()?;
     entry.get_password().ok()
-}
-
-/// Whether a key is stored for the provider (always true for the local voice).
-pub fn has_api_key(provider: Provider) -> bool {
-    match provider {
-        Provider::Piper | Provider::Kokoro | Provider::Local => true,
-        _ => get_api_key(provider)
-            .map(|k| !k.trim().is_empty())
-            .unwrap_or(false),
-    }
 }
 
 #[cfg(test)]

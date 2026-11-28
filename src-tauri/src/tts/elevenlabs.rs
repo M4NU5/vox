@@ -16,7 +16,7 @@ pub struct Client {
     key: String,
     url: String,
     model: String,
-    speed: f32,
+    speed: f64,
 }
 
 impl Client {
@@ -39,7 +39,7 @@ impl Client {
             key,
             url: url(voice_id),
             model: settings.elevenlabs_model.clone(),
-            speed: settings.speed,
+            speed: Provider::Elevenlabs.rounded_speed(settings.speed),
         })
     }
 
@@ -70,15 +70,14 @@ fn url(voice_id: &str) -> String {
     format!("https://api.elevenlabs.io/v1/text-to-speech/{voice_id}?output_format={OUTPUT_FORMAT}")
 }
 
-fn body(model: &str, speed: f32, text: &str) -> Value {
+fn body(model: &str, speed: f64, text: &str) -> Value {
     json!({
         "text": text,
         "model_id": model,
         "voice_settings": {
             "stability": 0.5,
             "similarity_boost": 0.75,
-            // ElevenLabs accepts 0.7 - 1.2.
-            "speed": super::speed_param(speed, 0.7, 1.2),
+            "speed": speed,
         }
     })
 }
@@ -88,9 +87,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn requests_24k_pcm_with_clamped_speed() {
+    fn requests_24k_pcm_at_the_clamped_speed() {
         assert!(url("abc").ends_with("/abc?output_format=pcm_24000"));
-        let b = body("eleven_multilingual_v2", 2.0, "Hello.");
+        let speed = Provider::Elevenlabs.rounded_speed(2.0);
+        let b = body("eleven_multilingual_v2", speed, "Hello.");
         assert_eq!(b["text"], "Hello.");
         assert_eq!(b["voice_settings"]["speed"], 1.2);
     }

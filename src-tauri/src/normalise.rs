@@ -17,7 +17,8 @@ use std::sync::OnceLock;
 
 use regex::{Captures, Regex};
 
-use crate::settings::{Provider, Settings};
+use crate::settings::Settings;
+use crate::voice::Voice;
 
 /// A compiled regex, built once.
 macro_rules! re {
@@ -91,15 +92,10 @@ impl Rule {
     }
 }
 
-/// Whether the reading should be normalised: the rules are for English, so
-/// only English Kokoro and Piper voices get them. Cloud voices and the system
-/// voice do their own text handling.
+/// Whether the reading should be normalised. See [`Voice::normalises`].
+// Kept so reader.rs needn't change while the reading pipeline is reworked.
 pub fn applies(settings: &Settings) -> bool {
-    match settings.provider {
-        Provider::Kokoro => matches!(settings.kokoro_voice.chars().next(), Some('a' | 'b')),
-        Provider::Piper => settings.piper_voice.starts_with("en_"),
-        _ => false,
-    }
+    Voice::of(settings).normalises()
 }
 
 /// Rewrite `text` for reading aloud.
@@ -1553,25 +1549,6 @@ mod tests {
         // Kokoro spells out capitals itself.
         assert_eq!(n("The API and IT team"), "The API and IT team");
         assert_eq!(n("XMLHttpRequest"), "XML HTTP request");
-    }
-
-    #[test]
-    fn applies_to_english_local_voices_only() {
-        let mut s = Settings {
-            provider: Provider::Kokoro,
-            ..Settings::default()
-        };
-        assert!(applies(&s));
-        s.kokoro_voice = "bf_emma".into();
-        assert!(applies(&s));
-        s.kokoro_voice = "ef_dora".into();
-        assert!(!applies(&s));
-        s.provider = Provider::Piper;
-        assert!(applies(&s));
-        s.piper_voice = "es_ES-sharvard-medium".into();
-        assert!(!applies(&s));
-        s.provider = Provider::Openai;
-        assert!(!applies(&s));
     }
 
     #[test]

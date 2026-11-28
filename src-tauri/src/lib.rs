@@ -15,6 +15,7 @@ mod settings;
 mod tap_key;
 mod timeline;
 mod tts;
+mod voice;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};

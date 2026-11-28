@@ -16,6 +16,7 @@ use std::process::Command;
 use crate::latency::{self, Stage, TraceId};
 use crate::settings::{Provider, Settings};
 use crate::timeline::Pcm;
+use crate::voice::Voice;
 use tauri::AppHandle;
 
 /// A provider ready to synthesise the chunks of one reading.
@@ -62,12 +63,11 @@ impl ChunkEngine {
     }
 }
 
-/// Get the engine for `settings` ready ahead of a likely reading. Only Kokoro
-/// has a slow start worth hiding.
+/// Get the engine for `settings` ready ahead of a likely reading. See
+/// [`Voice::prepare`].
+// Kept so reader.rs needn't change while the reading pipeline is reworked.
 pub fn prepare(settings: &Settings) {
-    if settings.provider == Provider::Kokoro {
-        kokoro::prepare(settings);
-    }
+    Voice::of(settings).prepare();
 }
 
 /// Keep a local engine from opening a console window on Windows.
@@ -80,12 +80,6 @@ fn hide_console(cmd: &mut Command) {
     }
     #[cfg(not(windows))]
     let _ = cmd;
-}
-
-/// Clamp a speed to a provider's range, rounded to the slider's precision so
-/// the request carries 1.2 rather than f32 noise like 1.2000000476837158.
-fn speed_param(speed: f32, min: f32, max: f32) -> f64 {
-    (f64::from(speed.clamp(min, max)) * 100.0).round() / 100.0
 }
 
 /// Shorten an error body for display, on a character boundary.
@@ -102,13 +96,6 @@ pub const SAMPLE_TEXT: &str = "This is a test of Vox. Selected text will be read
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn speed_is_clamped_and_rounded() {
-        assert_eq!(speed_param(1.2, 0.7, 1.2), 1.2);
-        assert_eq!(speed_param(1.05, 0.25, 4.0), 1.05);
-        assert_eq!(speed_param(0.1, 0.25, 4.0), 0.25);
-    }
 
     #[test]
     fn truncate_respects_char_boundaries() {

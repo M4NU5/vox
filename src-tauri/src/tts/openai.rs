@@ -15,7 +15,7 @@ pub struct Client {
     key: String,
     model: String,
     voice: String,
-    speed: f32,
+    speed: f64,
 }
 
 impl Client {
@@ -32,7 +32,7 @@ impl Client {
             key,
             model: settings.openai_model.clone(),
             voice: settings.openai_voice.clone(),
-            speed: settings.speed,
+            speed: Provider::Openai.rounded_speed(settings.speed),
         })
     }
 
@@ -59,13 +59,13 @@ impl Client {
     }
 }
 
-fn body(model: &str, voice: &str, speed: f32, text: &str) -> Value {
+fn body(model: &str, voice: &str, speed: f64, text: &str) -> Value {
     json!({
         "model": model,
         "voice": voice,
         "input": text,
         "response_format": "pcm",
-        "speed": super::speed_param(speed, 0.25, 4.0),
+        "speed": speed,
     })
 }
 
@@ -74,8 +74,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn requests_raw_pcm_with_clamped_speed() {
-        let b = body("gpt-4o-mini-tts", "alloy", 9.0, "Hello.");
+    fn requests_raw_pcm_at_the_clamped_speed() {
+        let speed = Provider::Openai.rounded_speed(9.0);
+        let b = body("gpt-4o-mini-tts", "alloy", speed, "Hello.");
         assert_eq!(b["response_format"], "pcm");
         assert_eq!(b["input"], "Hello.");
         assert_eq!(b["speed"], 4.0);

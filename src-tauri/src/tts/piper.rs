@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use tauri::AppHandle;
 
 use crate::download;
-use crate::settings::Settings;
+use crate::settings::{Provider, Settings};
 use crate::timeline::Pcm;
 
 /// Stderr lines kept for error messages.
@@ -50,9 +50,7 @@ impl Engine {
         ));
         std::fs::create_dir_all(&out_dir).map_err(|e| format!("Piper temp dir: {e}"))?;
 
-        // Piper uses length_scale as the inverse of speed (higher = slower).
-        let speed = speed.clamp(0.5, 2.0);
-        let length_scale = (1.0 / speed).to_string();
+        let length_scale = length_scale(speed);
 
         let mut cmd = Command::new(exe);
         cmd.current_dir(engine_dir);
@@ -152,6 +150,11 @@ impl Engine {
     }
 }
 
+/// Piper takes speed as length_scale, its inverse (higher = slower).
+fn length_scale(speed: f32) -> String {
+    (1.0 / Provider::Piper.clamped_speed(speed)).to_string()
+}
+
 impl Drop for Engine {
     fn drop(&mut self) {
         // Closing stdin lets Piper exit cleanly; kill in case it is mid-chunk.
@@ -174,6 +177,14 @@ mod tests {
         let exe = std::env::var_os("VOX_PIPER_EXE").expect("set VOX_PIPER_EXE");
         let model = std::env::var_os("VOX_PIPER_MODEL").expect("set VOX_PIPER_MODEL");
         Engine::spawn(Path::new(&exe), Path::new(&model), 1.0).expect("spawn Piper")
+    }
+
+    #[test]
+    fn length_scale_is_the_inverse_of_the_clamped_speed() {
+        assert_eq!(length_scale(1.0), "1");
+        assert_eq!(length_scale(1.4), (1.0 / 1.4f32).to_string());
+        assert_eq!(length_scale(9.0), "0.5");
+        assert_eq!(length_scale(0.1), "2");
     }
 
     #[test]
