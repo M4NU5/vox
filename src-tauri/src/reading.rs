@@ -25,7 +25,7 @@ pub enum Outcome {
     Failed(String),
 }
 
-type Interrupt = Box<dyn FnOnce() + Send>;
+pub type Interrupt = Box<dyn FnOnce() + Send>;
 
 pub struct Reading {
     pub id: u64,

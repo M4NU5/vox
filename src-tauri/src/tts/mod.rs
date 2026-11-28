@@ -1,8 +1,7 @@
 //! Text-to-speech providers.
 //!
-//! Piper, Kokoro and the cloud providers synthesise one chunk at a time
-//! through a [`ChunkEngine`] opened once per reading. The system voice speaks
-//! the whole text itself (see [`local`]).
+//! Every provider synthesises one chunk at a time through a [`ChunkEngine`]
+//! opened once per reading.
 
 pub mod elevenlabs;
 pub mod kokoro;
@@ -14,6 +13,8 @@ mod warm;
 use std::process::Command;
 
 use crate::latency::{self, Stage, TraceId};
+use crate::narrator;
+use crate::reading::Interrupt;
 use crate::settings::{Provider, Settings};
 use crate::timeline::Pcm;
 use crate::voice::Voice;
@@ -25,37 +26,40 @@ pub enum ChunkEngine {
     Kokoro(kokoro::Engine),
     Openai(openai::Client),
     Elevenlabs(elevenlabs::Client),
+    Local(local::Engine),
 }
 
 impl ChunkEngine {
-    /// Open the engine for `settings.provider`, or `None` if it isn't chunked.
-    pub fn open(app: &AppHandle, settings: &Settings) -> Option<Result<ChunkEngine, String>> {
-        Some(match settings.provider {
+    /// Open the engine for `settings.provider`.
+    pub fn open(app: &AppHandle, settings: &Settings) -> Result<ChunkEngine, String> {
+        match settings.provider {
             Provider::Piper => piper::Engine::open(app, settings).map(ChunkEngine::Piper),
             Provider::Kokoro => kokoro::Engine::open(app, settings).map(ChunkEngine::Kokoro),
             Provider::Openai => openai::Client::new(settings).map(ChunkEngine::Openai),
             Provider::Elevenlabs => elevenlabs::Client::new(settings).map(ChunkEngine::Elevenlabs),
-            Provider::Local => return None,
-        })
+            Provider::Local => local::Engine::open(settings).map(ChunkEngine::Local),
+        }
     }
+}
 
-    /// Speak `text`, marking its stages on read `trace`'s timing.
-    pub fn synthesize(&mut self, text: &str, trace: TraceId) -> Result<Pcm, String> {
+impl narrator::Engine for ChunkEngine {
+    fn synthesize(&mut self, text: &str, trace: TraceId) -> Result<Pcm, String> {
         let pcm = match self {
             ChunkEngine::Piper(e) => e.synthesize(text),
             ChunkEngine::Kokoro(e) => e.synthesize(text, trace),
             ChunkEngine::Openai(c) => c.synthesize(text),
             ChunkEngine::Elevenlabs(c) => c.synthesize(text),
+            ChunkEngine::Local(e) => e.synthesize(text),
         };
         // Kokoro marks this itself, before decoding.
         latency::mark(trace, Stage::Synth);
         pcm
     }
 
-    /// Something that interrupts a synthesis in progress, if the engine can.
     /// Cloud requests can't be aborted, and Kokoro's are left to finish so
-    /// the engine stays warm. Their result is discarded instead.
-    pub fn interrupter(&self) -> Option<Box<dyn FnOnce() + Send>> {
+    /// the engine stays warm. Their result is discarded instead. The system
+    /// voice's chunks are short and finish on their own.
+    fn interrupter(&self) -> Option<Interrupt> {
         match self {
             ChunkEngine::Piper(e) => Some(Box::new(e.killer())),
             _ => None,
