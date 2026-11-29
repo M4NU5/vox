@@ -23,8 +23,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use super::canvas::{alpha, mix, Canvas, Rect};
 use super::{
-    bar_height, button_at, smooth, Button, Stage, BARS, BARS_LEFT, BAR_PITCH, BAR_WIDTH,
-    BUTTON_RADIUS, BUTTON_Y, CLOCK_LEFT, CLOCK_WIDTH, HEIGHT, ORB, ROW, SEPARATOR_X, WIDTH,
+    bar_height, button_at, smooth, Button, Stage, BARS, BARS_LEFT, BAR_PITCH, BAR_WIDTH, BUTTON,
+    HEIGHT, MIDDLE, ORB, SEPARATOR_X, TIME_LEFT, TIME_WIDTH, WIDTH,
 };
 use crate::reader::AppState;
 
@@ -59,7 +59,7 @@ const FAILED_FOR: Duration = Duration::from_secs(4);
 // tooltip. Fully transparent pixels let clicks through.
 const MARGIN: f32 = 16.0;
 const TIP_SPACE: f32 = 34.0;
-const CANVAS_WIDTH: f32 = 240.0;
+const CANVAS_WIDTH: f32 = 300.0;
 const CANVAS_HEIGHT: f32 = MARGIN + TIP_SPACE + HEIGHT + MARGIN;
 /// Inlay's pill sits this far above the work area's bottom edge. So does this one.
 const ABOVE_TASKBAR: f32 = 24.0;
@@ -214,13 +214,12 @@ fn act(app: &AppHandle, action: Action) {
     });
 }
 
-/// A shape: its size in logical pixels and colours as 0xAARRGGBB.
+/// A shape: its size in logical pixels and its fill as 0xAARRGGBB.
 #[derive(Clone, Copy)]
 struct Look {
     width: f32,
     height: f32,
     fill: u32,
-    glow: u32,
 }
 
 fn look(stage: Stage) -> Look {
@@ -229,18 +228,12 @@ fn look(stage: Stage) -> Look {
             width: WIDTH,
             height: HEIGHT,
             fill: 0xFF00_0000 | PILL,
-            glow: 0x30A7_D6F5,
         }
     } else {
         Look {
             width: ORB,
             height: ORB,
             fill: 0xFF00_0000 | ORB_FILL,
-            glow: if stage == Stage::Failed {
-                0x30FF_9F0A
-            } else {
-                0x26A7_D6F5
-            },
         }
     }
 }
@@ -258,9 +251,13 @@ struct Pill {
     level: f32,
     clock: String,
     hover: Option<Button>,
+    /// The pointer is on the orb.
+    orb_hover: bool,
     hover_since: f32,
     pressed: Option<Button>,
     tracking: bool,
+    /// Windows' animation effects are on, so the bars and ring may move.
+    motion: bool,
     /// Bottom centre of the pill on screen, in device pixels.
     anchor: (i32, i32),
     scale: f32,
@@ -285,9 +282,11 @@ impl Pill {
             level: 0.0,
             clock: "0:00".into(),
             hover: None,
+            orb_hover: false,
             hover_since: now,
             pressed: None,
             tracking: false,
+            motion: animations_on(),
             anchor,
             scale,
             lift: 0.0,
@@ -306,20 +305,27 @@ impl Pill {
             return;
         }
         let current = frame(self, now);
-        self.from = Look {
-            width: current.width,
-            height: current.height,
-            ..current.look
-        };
+        self.from = current.look;
+        self.orb_hover = false;
         self.duration = if stage.is_full() { MORPH_OPEN } else { MORPH };
         self.previous = self.stage;
         self.stage = stage;
         self.since = now;
     }
 
-    /// Ready for clicks: the full pill, done morphing, not leaving.
+    /// Done morphing and not leaving.
+    fn settled(&self, now: f32) -> bool {
+        self.leaving_at.is_none() && now - self.since >= self.duration
+    }
+
+    /// Ready for clicks: the full pill, settled.
     fn interactive(&self, now: f32) -> bool {
-        self.stage.is_full() && self.leaving_at.is_none() && now - self.since >= self.duration
+        self.stage.is_full() && self.settled(now)
+    }
+
+    /// The orb names what clicking it does: the starting or failed orb, settled.
+    fn orb_tip(&self, now: f32) -> bool {
+        matches!(self.stage, Stage::Starting | Stage::Failed) && self.settled(now)
     }
 }
 
@@ -370,7 +376,6 @@ fn frame(pill: &Pill, now: f32) -> Frame {
             width,
             height,
             fill: mix(pill.from.fill, target.fill, eased),
-            glow: mix(pill.from.glow, target.glow, eased),
         },
         old: if t >= 1.0 {
             0.0
@@ -412,6 +417,7 @@ fn update() {
                 pill.go(Stage::Hidden, now);
                 pill.leaving_at = Some(now + if was_full { MORPH * 0.6 } else { 0.0 });
                 pill.hover = None;
+                pill.orb_hover = false;
             }
             Some(leaving) if now - leaving >= FADE => {
                 *guard = None;
@@ -467,18 +473,46 @@ struct Tip {
 }
 
 fn tooltip(pill: &Pill, hooks: &Hooks, now: f32) -> Option<Tip> {
-    let button = pill.hover.filter(|_| pill.interactive(now))?;
     let shown = now - pill.hover_since - TIP_DELAY;
     if shown < 0.0 {
         return None;
     }
-    let (label, key) = (hooks.tooltip)(button, pill.stage == Stage::Paused);
+    let ((label, key), x) = if let Some(button) = pill.hover.filter(|_| pill.interactive(now)) {
+        (
+            (hooks.tooltip)(button, pill.stage == Stage::Paused),
+            button.x(),
+        )
+    } else if pill.orb_hover && pill.orb_tip(now) {
+        let tip = match pill.stage {
+            // Cancelling is stopping, so it shares Stop's key.
+            Stage::Starting => ("Cancel".into(), (hooks.tooltip)(Button::Stop, false).1),
+            _ => ("Open Vox".into(), String::new()),
+        };
+        (tip, WIDTH / 2.0)
+    } else {
+        return None;
+    };
     Some(Tip {
         label,
         key,
-        x: button.x(),
+        x,
         opacity: (shown / 0.12).min(1.0),
     })
+}
+
+/// Whether Windows' animation effects are on. Off, it asks apps for less
+/// motion, as `prefers-reduced-motion` does in a browser.
+fn animations_on() -> bool {
+    let mut on: i32 = 1;
+    let read = unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            (&mut on as *mut i32).cast(),
+            0,
+        )
+    };
+    read == 0 || on != 0
 }
 
 /// The window size in device pixels at `scale`.
@@ -503,18 +537,19 @@ fn draw(
     let (width, height) = canvas_size(s);
     let canvas = Canvas::over_pixels(pixels, width, height);
     let k = s * frame.scale;
-    let (w, h) = (frame.width * k, frame.height * k);
+    // Whole pixels, so the hairline border stays sharp at any scale.
+    let (w, h) = ((frame.width * k).round(), (frame.height * k).round());
     let bottom = height as f32 - MARGIN * s;
-    let centre = (width as f32 / 2.0, bottom - frame.height * s / 2.0);
     let shape = Rect {
-        x: centre.0 - w / 2.0,
-        y: centre.1 - h / 2.0,
+        x: ((width as f32 - w) / 2.0).round(),
+        y: (bottom - frame.height * s / 2.0 - h / 2.0).round(),
         w,
         h,
     };
-    let radius = ORB / 2.0 * k;
+    let centre = (shape.x + w / 2.0, shape.y + h / 2.0);
+    let radius = h / 2.0;
 
-    // A soft shadow, then a faint glow.
+    // A soft shadow under a solid fill and a hairline.
     for step in 1..=7 {
         let grow = step as f32 * 1.7 * s;
         let shadow = Rect {
@@ -524,25 +559,25 @@ fn draw(
         .inflate(grow);
         canvas.round(shadow, radius + grow, 0x0C00_0000);
     }
-    canvas.outline(
-        shape.inflate(3.0 * s),
-        radius + 3.0 * s,
-        frame.look.glow,
-        2.0 * s,
-    );
     canvas.round(shape, radius, frame.look.fill);
-    canvas.outline(shape, radius, 0xFF00_0000 | BORDER, s);
+    canvas.outline(shape, radius, 0xFF00_0000 | BORDER, s.round().max(1.0));
 
     // Content lays out on the full pill's grid, from the shape's top.
     let origin = (centre.0 - WIDTH / 2.0 * k, shape.y, k);
-    canvas.clip_round(shape, radius);
     let view = View {
         canvas: &canvas,
         origin,
-        centre: (centre.0, centre.1),
+        centre,
         pill,
         now,
     };
+    // The starting orb's ring breathes outside it.
+    for (stage, opacity) in [(pill.previous, frame.old), (pill.stage, frame.new)] {
+        if stage == Stage::Starting && opacity > 0.0 {
+            view.ring(opacity);
+        }
+    }
+    canvas.clip_round(shape, radius);
     if frame.old > 0.0 {
         view.content(pill.previous, frame.old);
     }
@@ -573,6 +608,24 @@ impl View<'_> {
         (left + x * k, top + y * k)
     }
 
+    /// The starting orb's ring, 5 px outside it, breathing in and out.
+    fn ring(&self, opacity: f32) {
+        let k = self.origin.2;
+        let breathe = if self.pill.motion {
+            0.5 - 0.5 * (TAU * self.now / 1.6).cos()
+        } else {
+            0.5
+        };
+        let scale = 0.92 + 0.08 * breathe;
+        self.canvas.arc(
+            self.centre,
+            (ORB / 2.0 + 4.0) * scale * k,
+            (0.0, 360.0),
+            alpha(ACCENT, (0.2 + 0.7 * breathe) * opacity),
+            2.0 * k,
+        );
+    }
+
     fn content(&self, stage: Stage, opacity: f32) {
         if opacity <= 0.0 {
             return;
@@ -581,15 +634,24 @@ impl View<'_> {
         let canvas = self.canvas;
         match stage {
             Stage::Hidden => {}
+            // Vox's mark: four rounded bars.
             Stage::Starting => {
-                let breathe = 0.5 + 0.5 * (TAU * self.now / 0.7).cos();
-                canvas.arc(
-                    self.centre,
-                    (6.0 + 1.2 * breathe) * k,
-                    (0.0, 360.0),
-                    alpha(ACCENT, (0.6 + 0.4 * breathe) * opacity),
-                    2.0 * k,
-                );
+                let (x, y) = self.centre;
+                let u = k;
+                for (left, top, tall) in [
+                    (1.5, 6.0, 4.0),
+                    (5.1, 3.0, 10.0),
+                    (8.7, 1.0, 14.0),
+                    (12.3, 5.0, 6.0),
+                ] {
+                    let bar = Rect {
+                        x: x + (left - 8.0) * u,
+                        y: y + (top - 8.0) * u,
+                        w: 2.2 * u,
+                        h: tall * u,
+                    };
+                    canvas.round(bar, 1.1 * u, alpha(INK, opacity));
+                }
             }
             Stage::Failed => {
                 let (x, y) = self.centre;
@@ -604,14 +666,16 @@ impl View<'_> {
     fn full(&self, stage: Stage, opacity: f32) {
         let k = self.origin.2;
         let canvas = self.canvas;
-        let bars = if stage == Stage::Playing {
-            ACCENT
-        } else {
+        let motion = self.pill.motion;
+        // Waiting for audio dims the bars as well as lowering them.
+        let bars = if stage == Stage::CatchingUp {
             FAINT
+        } else {
+            ACCENT
         };
         for i in 0..BARS {
-            let tall = bar_height(stage, self.pill.level, self.now, i) * k;
-            let (x, y) = self.at(BARS_LEFT + i as f32 * BAR_PITCH, ROW / 2.0);
+            let tall = bar_height(stage, self.pill.level, self.now, i, motion) * k;
+            let (x, y) = self.at(BARS_LEFT + i as f32 * BAR_PITCH, MIDDLE);
             let bar = Rect {
                 x,
                 y: y - tall / 2.0,
@@ -621,50 +685,45 @@ impl View<'_> {
             canvas.round(bar, BAR_WIDTH / 2.0 * k, alpha(bars, opacity));
         }
 
-        // The clock blinks while paused.
-        let blink = if stage == Stage::Paused && self.now.rem_euclid(1.4) >= 0.7 {
+        // The time blinks while paused, unless Windows asks for less motion.
+        let blink = if motion && stage == Stage::Paused && self.now.rem_euclid(1.4) >= 0.7 {
             0.35
         } else {
             1.0
         };
-        let (x, y) = self.at(CLOCK_LEFT, 0.0);
+        let (x, y) = self.at(TIME_LEFT, 0.0);
         let area = Rect {
             x,
             y,
-            w: (CLOCK_WIDTH + 6.0) * k,
-            h: ROW * k,
+            w: TIME_WIDTH * k,
+            h: HEIGHT * k,
         };
         canvas.text(
             &self.pill.clock,
             area,
-            13.0 * k,
+            12.0 * k,
             false,
-            false,
-            alpha(FAINT, opacity * blink),
+            true,
+            alpha(MUTED, opacity * blink),
         );
 
         for button in Button::ALL {
-            let centre = self.at(button.x(), BUTTON_Y);
+            let centre = self.at(button.x(), MIDDLE);
             let hovered = self.pill.hover == Some(button);
             if hovered {
-                canvas.circle(centre, BUTTON_RADIUS * k, alpha(HOVER, opacity));
+                canvas.circle(centre, BUTTON / 2.0 * k, alpha(HOVER, opacity));
             }
-            let rgb = if hovered || button == Button::PlayPause {
-                INK
-            } else {
-                MUTED
-            };
             let pressed = hovered && self.pill.pressed == Some(button);
-            let size = if pressed { 16.0 } else { 18.0 };
+            let size = if pressed { 0.88 } else { 1.0 };
             self.icon(
                 button,
                 stage == Stage::Paused,
                 centre,
                 size * k,
-                alpha(rgb, opacity),
+                alpha(INK, opacity),
             );
         }
-        let (x, top) = self.at(SEPARATOR_X, BUTTON_Y - 8.0);
+        let (x, top) = self.at(SEPARATOR_X, MIDDLE - 8.0);
         canvas.round(
             Rect {
                 x: x - 0.5 * k,
@@ -677,11 +736,11 @@ impl View<'_> {
         );
     }
 
-    /// A button's icon, drawn on a 24-unit grid `size` pixels square.
-    fn icon(&self, button: Button, paused: bool, (cx, cy): (f32, f32), size: f32, colour: u32) {
-        let u = size / 24.0;
-        let p = |x: f32, y: f32| (cx + (x - 12.0) * u, cy + (y - 12.0) * u);
+    /// A button's icon, drawn on the design's 16-unit grid, `u` pixels a unit.
+    /// The seek icons are 18 px; the rest are 16.
+    fn icon(&self, button: Button, paused: bool, (cx, cy): (f32, f32), u: f32, colour: u32) {
         let canvas = self.canvas;
+        let p = |x: f32, y: f32| (cx + (x - 8.0) * u, cy + (y - 8.0) * u);
         let rect = |x: f32, y: f32, w: f32, h: f32| {
             let (left, top) = p(x, y);
             Rect {
@@ -693,36 +752,38 @@ impl View<'_> {
         };
         match button {
             Button::PlayPause if paused => {
-                let points = [p(8.0, 5.5), p(19.0, 12.0), p(8.0, 18.5)];
+                // A triangle with softened corners: filled, then stroked round.
+                let points = [p(5.1, 3.1), p(13.4, 8.0), p(5.1, 12.9)];
                 canvas.polygon(&points, colour);
                 canvas.lines(
                     &[points[0], points[1], points[2], points[0]],
                     colour,
-                    1.6 * u,
+                    1.2 * u,
                 );
             }
             Button::PlayPause => {
-                canvas.round(rect(6.5, 5.0, 4.0, 14.0), 1.2 * u, colour);
-                canvas.round(rect(13.5, 5.0, 4.0, 14.0), 1.2 * u, colour);
+                canvas.round(rect(3.5, 2.5, 3.2, 11.0), 1.2 * u, colour);
+                canvas.round(rect(9.3, 2.5, 3.2, 11.0), 1.2 * u, colour);
             }
-            Button::Stop => canvas.round(rect(6.5, 6.5, 11.0, 11.0), 2.2 * u, colour),
+            Button::Stop => canvas.round(rect(3.5, 3.5, 9.0, 9.0), 2.0 * u, colour),
             Button::Back | Button::Forward => {
-                // A circular arrow round a 5. Back turns anticlockwise.
-                let (end, sweep) = if button == Button::Back {
-                    (8.0, 270.0)
-                } else {
-                    (16.0, -270.0)
+                // A circular arrow round a small 5. Back's arrow points
+                // anticlockwise; forward is its mirror image.
+                let u = u * 18.0 / 16.0;
+                let flip = if button == Button::Back { 1.0 } else { -1.0 };
+                let p = |x: f32, y: f32| (cx + (x - 8.0) * u * flip, cy + (y - 8.0) * u);
+                let width = 1.3 * u;
+                canvas.arc(p(8.0, 8.6), 6.0 * u, (270.0, 288.4 * flip), colour, width);
+                canvas.lines(&[p(10.1, 0.7), p(8.0, 2.6), p(10.1, 4.5)], colour, width);
+                // Centred on the arc, nudged up for the font's low digits.
+                let middle = cy + (8.6 - 0.4 - 8.0) * u;
+                let area = Rect {
+                    x: cx - 6.0 * u,
+                    y: middle - 4.0 * u,
+                    w: 12.0 * u,
+                    h: 8.0 * u,
                 };
-                let side = if button == Button::Back { 2.5 } else { -2.5 };
-                let width = 1.8 * u;
-                canvas.lines(&[p(end, 6.5), p(12.0, 6.5)], colour, width);
-                canvas.arc(p(12.0, 13.0), 6.5 * u, (270.0, sweep), colour, width);
-                canvas.lines(
-                    &[p(end + side, 4.0), p(end, 6.5), p(end + side, 9.0)],
-                    colour,
-                    width,
-                );
-                canvas.text("5", rect(6.0, 8.0, 12.0, 10.5), 8.5 * u, true, true, colour);
+                canvas.text("5", area, 6.4 * u, true, true, colour);
             }
         }
     }
@@ -930,8 +991,10 @@ fn mouse(window: HWND, message: u32, lparam: LPARAM) {
     match message {
         WM_MOUSEMOVE => {
             let over = hit(pill, at, now);
-            if over != pill.hover {
+            let orb = !pill.stage.is_full() && on_orb(pill, at);
+            if over != pill.hover || orb != pill.orb_hover {
                 pill.hover = over;
+                pill.orb_hover = orb;
                 pill.hover_since = now;
             }
             if !pill.tracking {
@@ -947,6 +1010,7 @@ fn mouse(window: HWND, message: u32, lparam: LPARAM) {
         WM_MOUSELEAVE => {
             pill.tracking = false;
             pill.hover = None;
+            pill.orb_hover = false;
             pill.pressed = None;
         }
         WM_LBUTTONDOWN => pill.pressed = hit(pill, at, now),
@@ -1034,7 +1098,7 @@ mod tests {
         let (pixels, width, _) = render(&mut pill, now, None);
         let (left, top, k) = pill.origin;
         for button in Button::ALL {
-            let at = (left + button.x() * k, top + BUTTON_Y * k);
+            let at = (left + button.x() * k, top + MIDDLE * k);
             assert_eq!(alpha_at(&pixels, width, at), 255, "{button:?}");
         }
         // Above the pill, where a tooltip would go, nothing is drawn.
@@ -1049,20 +1113,102 @@ mod tests {
         render(&mut pill, now, None);
         let (left, top, k) = pill.origin;
         for button in Button::ALL {
-            let at = (left + button.x() * k, top + BUTTON_Y * k);
+            let at = (left + button.x() * k, top + MIDDLE * k);
             assert_eq!(hit(&pill, at, now), Some(button));
         }
         assert_eq!(hit(&pill, (left + 30.0 * k, top + 10.0 * k), now), None);
         // Mid-morph, nothing takes clicks yet.
         pill.go(Stage::Starting, now);
         assert_eq!(
-            hit(
-                &pill,
-                (left + Button::Stop.x() * k, top + BUTTON_Y * k),
-                now
-            ),
+            hit(&pill, (left + Button::Stop.x() * k, top + MIDDLE * k), now),
             None
         );
+    }
+
+    /// The pill's opaque run along its middle row, in device pixels.
+    fn drawn_width(scale: f32) -> usize {
+        let now = 10.0;
+        let mut pill = settled(Stage::Playing, now);
+        pill.scale = scale;
+        let (pixels, width, _) = render(&mut pill, now, None);
+        let (_, top, k) = pill.origin;
+        let y = (top + MIDDLE * k) as i32;
+        (0..width)
+            .filter(|&x| alpha_at(&pixels, width, (x as f32, y as f32)) > 128)
+            .count()
+    }
+
+    #[test]
+    fn the_pill_is_195_by_40_and_scales_with_dpi() {
+        assert_eq!(drawn_width(1.0), 195);
+        assert_eq!(drawn_width(1.5), 293);
+        assert_eq!(drawn_width(2.0), 390);
+    }
+
+    #[test]
+    fn the_time_slot_fits_the_longest_time() {
+        let mut pixels = vec![0u8; 4];
+        let canvas = Canvas::over_pixels(pixels.as_mut_ptr(), 1, 1);
+        // Segoe UI's digits share one width, so "00:00" is as wide as any m:ss
+        // up to 99:59.
+        let width = canvas.text_width("00:00", 12.0, false);
+        assert!(width <= TIME_WIDTH, "{width}");
+        assert_eq!(
+            canvas.text_width("10:00", 12.0, false),
+            canvas.text_width("88:88", 12.0, false)
+        );
+    }
+
+    fn fake_hooks() -> Hooks {
+        Hooks {
+            snapshot: Box::new(|| Snapshot {
+                stage: Stage::Hidden,
+                level: 0.0,
+                position: Duration::ZERO,
+            }),
+            act: Box::new(|_| {}),
+            tooltip: Box::new(|button, _| match button {
+                Button::Stop => ("Stop".into(), "Ctrl+Alt+S".into()),
+                _ => ("Other".into(), "Key".into()),
+            }),
+            settings_changed: Box::new(|| {}),
+        }
+    }
+
+    #[test]
+    fn the_orb_says_what_a_click_does() {
+        let hooks = fake_hooks();
+        let now = 10.0;
+        let later = now + 1.0;
+        let tip = |pill: &Pill, at: f32| tooltip(pill, &hooks, at).map(|t| (t.label, t.key, t.x));
+
+        let mut starting = settled(Stage::Starting, now);
+        starting.orb_hover = true;
+        assert_eq!(
+            tip(&starting, later),
+            Some(("Cancel".into(), "Ctrl+Alt+S".into(), WIDTH / 2.0))
+        );
+        let mut failed = settled(Stage::Failed, now);
+        failed.orb_hover = true;
+        assert_eq!(
+            tip(&failed, later),
+            Some(("Open Vox".into(), String::new(), WIDTH / 2.0))
+        );
+        // Not before the hover delay, and not once it opens into the pill.
+        assert_eq!(tip(&failed, now + TIP_DELAY / 2.0), None);
+        starting.go(Stage::Playing, later);
+        assert_eq!(tip(&starting, later + 2.0), None);
+    }
+
+    #[test]
+    fn the_orb_hover_is_where_the_orb_is_drawn() {
+        let now = 10.0;
+        let mut pill = settled(Stage::Starting, now);
+        render(&mut pill, now, None);
+        let (left, top, k) = pill.origin;
+        let centre = (left + WIDTH / 2.0 * k, top + MIDDLE * k);
+        assert!(on_orb(&pill, centre));
+        assert!(!on_orb(&pill, (centre.0 + ORB * k, centre.1)));
     }
 
     #[test]
@@ -1104,6 +1250,24 @@ mod tests {
             x: Button::Back.x(),
             opacity: 1.0,
         };
+        let cancel = Tip {
+            label: "Cancel".into(),
+            key: "Ctrl+Alt+S".into(),
+            x: WIDTH / 2.0,
+            opacity: 1.0,
+        };
+        let open = Tip {
+            label: "Open Vox".into(),
+            key: String::new(),
+            x: WIDTH / 2.0,
+            opacity: 1.0,
+        };
+        let pause = Tip {
+            label: "Pause".into(),
+            key: "Ctrl+Alt+R".into(),
+            x: Button::PlayPause.x(),
+            opacity: 1.0,
+        };
         let mut morphing = settled(Stage::Starting, now);
         morphing.go(Stage::Playing, now);
         let mut leaving = settled(Stage::Playing, now);
@@ -1111,15 +1275,30 @@ mod tests {
         leaving.leaving_at = Some(now + MORPH * 0.6);
         let mut hovered = settled(Stage::Playing, now);
         hovered.hover = Some(Button::Back);
+        let mut hovered_pause = settled(Stage::Playing, now);
+        hovered_pause.hover = Some(Button::PlayPause);
+        let still = |stage| {
+            let mut pill = settled(stage, now);
+            pill.motion = false;
+            pill
+        };
         let shots: Vec<(&str, Pill, f32, Option<&Tip>)> = vec![
-            ("1-starting", settled(Stage::Starting, now), now, None),
+            (
+                "1-starting",
+                settled(Stage::Starting, now),
+                now,
+                Some(&cancel),
+            ),
             ("2-opening", morphing, now + MORPH_OPEN * 0.45, None),
-            ("3-playing", settled(Stage::Playing, now), now, None),
+            ("3-playing", hovered_pause, now, Some(&pause)),
             ("4-paused", settled(Stage::Paused, now), now, None),
             ("5-catching-up", settled(Stage::CatchingUp, now), now, None),
             ("6-hover", hovered, now, Some(&tip)),
-            ("7-failed", settled(Stage::Failed, now), now, None),
+            ("7-failed", settled(Stage::Failed, now), now, Some(&open)),
             ("8-leaving", leaving, now + MORPH * 0.4, None),
+            ("9-still-playing", still(Stage::Playing), now, None),
+            ("9-still-catching-up", still(Stage::CatchingUp), now, None),
+            ("9-still-paused", still(Stage::Paused), now, None),
         ];
         // PNG's encoder in GDI+.
         let png = windows_sys::core::GUID::from_u128(0x557cf406_1a04_11d3_9a73_0000f81ef32e);
@@ -1219,7 +1398,7 @@ mod desktop_tests {
         unsafe { GetCursorPos(&mut cursor) };
         for button in [Button::PlayPause, Button::Forward] {
             let x = rect.left + (left + button.x() * k) as i32;
-            let y = rect.top + (top + BUTTON_Y * k) as i32;
+            let y = rect.top + (top + MIDDLE * k) as i32;
             unsafe { SetCursorPos(x, y) };
             std::thread::sleep(Duration::from_millis(150));
             click();
@@ -1227,7 +1406,7 @@ mod desktop_tests {
         }
         // Hover the back button long enough for its tooltip, for a screenshot.
         let x = rect.left + (left + Button::Back.x() * k) as i32;
-        unsafe { SetCursorPos(x, rect.top + (top + BUTTON_Y * k) as i32) };
+        unsafe { SetCursorPos(x, rect.top + (top + MIDDLE * k) as i32) };
         std::thread::sleep(Duration::from_millis(900));
         if let Ok(dir) = std::env::var("VOX_PILL_SHOTS") {
             screenshot(rect, &format!("{dir}\\desktop-hover.png"));
