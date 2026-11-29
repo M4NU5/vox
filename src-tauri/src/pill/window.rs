@@ -256,8 +256,10 @@ struct Pill {
     level: f32,
     clock: String,
     hover: Option<Button>,
-    /// The pointer is on the orb.
-    orb_hover: bool,
+    /// The pointer is on the orb, and the stage it was then.
+    orb_hover: Option<Stage>,
+    /// Where the pointer last was over the window, in window pixels.
+    pointer: Option<(f32, f32)>,
     hover_since: f32,
     pressed: Option<Button>,
     /// The mouse went down on the settled orb.
@@ -289,7 +291,8 @@ impl Pill {
             level: 0.0,
             clock: "0:00".into(),
             hover: None,
-            orb_hover: false,
+            orb_hover: None,
+            pointer: None,
             hover_since: now,
             pressed: None,
             pressed_orb: false,
@@ -308,20 +311,16 @@ impl Pill {
             return;
         }
         // A press on the orb counts only for the stage it was made in, since
-        // the orb does something else once it changes. A tooltip names the
-        // new stage after its usual delay.
+        // the orb does something else once it changes. Hover follows by
+        // itself: `rehover` runs every frame.
         self.pressed_orb = false;
-        self.hover_since = now;
         if stage.is_full() == self.stage.is_full() && stage != Stage::Hidden {
             // Same shape: only the content changes.
             self.stage = stage;
             return;
         }
-        // The buttons and orb move or go, so a press or hover held across
-        // the change counts for nothing until the mouse moves.
+        // The buttons move or go, so a press held across it counts for nothing.
         self.pressed = None;
-        self.hover = None;
-        self.orb_hover = false;
         let current = frame(self, now);
         self.from = current.look;
         self.duration = if stage.is_full() { MORPH_OPEN } else { MORPH };
@@ -441,8 +440,6 @@ fn update() {
                 let was_full = pill.stage.is_full();
                 pill.go(Stage::Hidden, now);
                 pill.leaving_at = Some(now + if was_full { MORPH * 0.6 } else { 0.0 });
-                pill.hover = None;
-                pill.orb_hover = false;
             }
             Some(leaving) if now - leaving >= FADE => {
                 *guard = None;
@@ -471,6 +468,7 @@ fn update() {
         pill.clock = super::clock(snapshot.position);
     }
     pill.lift += (inlay_lift(pill) - pill.lift) * 0.25;
+    rehover(pill, now);
     let tip = tooltip(pill, hooks, now);
     let frame = frame(pill, now);
     present(window, pill, &frame, now, tip.as_ref());
@@ -510,7 +508,7 @@ fn tooltip(pill: &Pill, hooks: &Hooks, now: f32) -> Option<Tip> {
             (hooks.tooltip)(button, pill.stage == Stage::Paused),
             button.x(),
         )
-    } else if pill.orb_hover && pill.orb_tip(now) {
+    } else if pill.orb_hover == Some(pill.stage) && pill.orb_tip(now) {
         let tip = match pill.stage {
             // Cancelling is stopping, so it shares Stop's key.
             Stage::Starting => ("Cancel".into(), (hooks.tooltip)(Button::Stop, false).1),
@@ -862,9 +860,9 @@ impl View<'_> {
             };
             canvas.text(text, area, size, false, false, alpha(rgb, tip.opacity));
         };
-        text(left + pad, label, &tip.label, INK);
+        text(area.x + pad, label, &tip.label, INK);
         if key > 0.0 {
-            text(left + pad + label + gap, key, &tip.key, FAINT);
+            text(area.x + pad + label + gap, key, &tip.key, FAINT);
         }
     }
 }
@@ -1040,7 +1038,7 @@ fn release(pill: &mut Pill, at: (f32, f32), now: f32) -> Option<Action> {
     let over = hit(pill, at, now);
     let on_the_orb = std::mem::take(&mut pill.pressed_orb) && pill.orb_tip(now) && on_orb(pill, at);
     if let Some(button) = pill.pressed.take().filter(|&b| Some(b) == over) {
-        // The tooltip names the old state until the mouse moves again.
+        // The tooltip hides, then names the new state.
         pill.hover_since = now;
         Some(Action::Press(button))
     } else if on_the_orb {
@@ -1054,6 +1052,25 @@ fn release(pill: &mut Pill, at: (f32, f32), now: f32) -> Option<Action> {
     }
 }
 
+/// What the pointer is over, from where it last was. It runs on every move
+/// and every frame, so hover follows stage changes and morphs while the mouse
+/// is still. A tooltip waits its delay again only when what's under the
+/// pointer changes, or the orb's stage does.
+fn rehover(pill: &mut Pill, now: f32) {
+    let (over, orb) = match pill.pointer {
+        Some(at) => (
+            hit(pill, at, now),
+            (!pill.stage.is_full() && on_orb(pill, at)).then_some(pill.stage),
+        ),
+        None => (None, None),
+    };
+    if over != pill.hover || orb != pill.orb_hover {
+        pill.hover = over;
+        pill.orb_hover = orb;
+        pill.hover_since = now;
+    }
+}
+
 fn mouse(window: HWND, message: u32, lparam: LPARAM) {
     let now = clock();
     let mut guard = lock(&PILL_STATE);
@@ -1062,13 +1079,8 @@ fn mouse(window: HWND, message: u32, lparam: LPARAM) {
     let mut action = None;
     match message {
         WM_MOUSEMOVE => {
-            let over = hit(pill, at, now);
-            let orb = !pill.stage.is_full() && on_orb(pill, at);
-            if over != pill.hover || orb != pill.orb_hover {
-                pill.hover = over;
-                pill.orb_hover = orb;
-                pill.hover_since = now;
-            }
+            pill.pointer = Some(at);
+            rehover(pill, now);
             if !pill.tracking {
                 let mut track = TRACKMOUSEEVENT {
                     cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
@@ -1081,8 +1093,8 @@ fn mouse(window: HWND, message: u32, lparam: LPARAM) {
         }
         WM_MOUSELEAVE => {
             pill.tracking = false;
-            pill.hover = None;
-            pill.orb_hover = false;
+            pill.pointer = None;
+            rehover(pill, now);
             pill.pressed = None;
             pill.pressed_orb = false;
         }
@@ -1247,13 +1259,13 @@ mod tests {
         let tip = |pill: &Pill, at: f32| tooltip(pill, &hooks, at).map(|t| (t.label, t.key, t.x));
 
         let mut starting = settled(Stage::Starting, now);
-        starting.orb_hover = true;
+        starting.orb_hover = Some(Stage::Starting);
         assert_eq!(
             tip(&starting, later),
             Some(("Cancel".into(), "Ctrl+Alt+S".into(), WIDTH / 2.0))
         );
         let mut failed = settled(Stage::Failed, now);
-        failed.orb_hover = true;
+        failed.orb_hover = Some(Stage::Failed);
         assert_eq!(
             tip(&failed, later),
             Some(("Open Vox".into(), String::new(), WIDTH / 2.0))
@@ -1312,25 +1324,58 @@ mod tests {
         for stage in [Stage::Starting, Stage::Failed, Stage::Hidden] {
             let mut pill = settled(Stage::Playing, now);
             pill.go(stage, now);
+            // It narrows into the orb without overshooting into an egg and
+            // widening again.
+            let mut last = WIDTH;
             for step in 0..=40 {
                 let f = frame(&pill, now + step as f32 * 0.01);
-                assert!(f.width >= f.height, "{stage:?} {step}: {}", f.width);
+                assert!(f.width <= last, "{stage:?} {step}: {}", f.width);
+                last = f.width;
             }
+            assert_eq!(last, ORB);
         }
     }
 
     #[test]
-    fn a_stage_change_resets_hover_until_the_mouse_moves() {
+    fn hover_follows_the_stage_while_the_mouse_is_still() {
         let now = 10.0;
         let mut pill = settled(Stage::Playing, now);
-        pill.hover = Some(Button::Stop);
-        pill.go(Stage::Starting, now + 0.1);
+        render(&mut pill, now, None);
+        let (left, top, k) = pill.origin;
+        pill.pointer = Some((left + Button::Stop.x() * k, top + MIDDLE * k));
+        rehover(&mut pill, now);
+        assert_eq!(pill.hover, Some(Button::Stop));
+        // Waiting for audio and back keeps the tooltip up.
+        pill.go(Stage::CatchingUp, now + 1.0);
+        rehover(&mut pill, now + 1.0);
+        pill.go(Stage::Playing, now + 1.2);
+        rehover(&mut pill, now + 1.2);
+        assert_eq!((pill.hover, pill.hover_since), (Some(Button::Stop), now));
+        // Collapsing to the orb drops it; reopening finds Stop again.
+        pill.go(Stage::Starting, now + 2.0);
+        rehover(&mut pill, now + 2.0);
         assert_eq!(pill.hover, None);
-        // Orb to orb keeps the hover but waits the delay again.
-        pill.orb_hover = true;
+        pill.go(Stage::Playing, now + 3.0);
+        rehover(&mut pill, now + 4.0);
+        assert_eq!(
+            (pill.hover, pill.hover_since),
+            (Some(Button::Stop), now + 4.0)
+        );
+    }
+
+    #[test]
+    fn the_orb_hover_shrinks_with_the_orb_when_a_reading_fails() {
+        let now = 10.0;
+        let mut pill = settled(Stage::Starting, now);
+        render(&mut pill, now, None);
+        let (left, top, k) = pill.origin;
+        // On the ring, 22 px out: the starting orb's, not the failed one's.
+        pill.pointer = Some((left + WIDTH / 2.0 * k + 22.0 * k, top + MIDDLE * k));
+        rehover(&mut pill, now);
+        assert_eq!(pill.orb_hover, Some(Stage::Starting));
         pill.go(Stage::Failed, now + 1.0);
-        assert!(pill.orb_hover);
-        assert_eq!(pill.hover_since, now + 1.0);
+        rehover(&mut pill, now + 1.0);
+        assert_eq!(pill.orb_hover, None);
     }
 
     #[test]
