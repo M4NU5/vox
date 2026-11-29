@@ -39,6 +39,8 @@ async function boot() {
     await loadPiperVoices(s.piper_voice);
     await refreshPiperStatus();
     await refreshKokoroStatus();
+    // The popup may have saved something while the lists loaded.
+    if (popupSaved) showSaved(popupSaved);
     // Only now do the pages take input and changes save: before this,
     // half-filled fields would overwrite the stored settings.
     loaded = true;
@@ -686,9 +688,14 @@ document.querySelectorAll("[data-open]").forEach((a) => {
 // The tray popup changed a setting: show it here too. This window's own
 // saves come back as well, and are skipped: a queued save would otherwise
 // see its fields put back to the last saved values.
+let popupSaved = null;
 listen("settings-changed", (e) => {
-  if (!loaded || e.payload.from === thisWindow) return;
-  const s = e.payload.settings;
+  if (e.payload.from === thisWindow) return;
+  if (loaded) showSaved(e.payload.settings);
+  else popupSaved = e.payload.settings; // boot shows it once the lists are in
+});
+
+function showSaved(s) {
   applySettings(s);
   // Their lists load once in boot, so applySettings leaves them alone.
   keepSelected($("piper-voice"), s.piper_voice);
@@ -696,6 +703,6 @@ listen("settings-changed", (e) => {
   else $("local-voice").value = "";
   if (currentProvider === "piper") refreshPiperStatus();
   if (currentProvider === "kokoro") refreshKokoroStatus();
-});
+}
 
 boot();

@@ -274,7 +274,10 @@ pub fn run() {
             }
 
             // The popup's page asks for the settings, so it opens only now.
-            popup::create(&handle)?;
+            // Without it, the tray and its menu still work.
+            if let Err(e) = popup::create(&handle) {
+                log::error!("tray popup: {e}");
+            }
             // System tray.
             build_tray(&handle)?;
 

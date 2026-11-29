@@ -150,7 +150,9 @@ pub fn hide(app: &AppHandle) -> bool {
         let _ = w.hide();
         #[cfg(windows)]
         if focused {
-            focus_previous_app();
+            if let Ok(popup) = w.hwnd() {
+                focus_previous_app(popup.0);
+            }
         }
         #[cfg(not(windows))]
         let _ = focused;
@@ -158,16 +160,18 @@ pub fn hide(app: &AppHandle) -> bool {
     open
 }
 
-/// Give focus to the top window in the stacking order that belongs to
-/// another app and could have had it: the app you were in before the popup.
-/// Vox still has the right to set the foreground, since the popup had it.
+/// Give focus to the top window in the stacking order, other than the
+/// `popup`, that could have had it: the window you were in before the popup.
+/// Always-on-top windows come first in that order, so they are passed over
+/// unless nothing else qualifies. Vox still has the right to set the
+/// foreground, since the popup had it.
 #[cfg(windows)]
-fn focus_previous_app() {
+fn focus_previous_app(popup: *mut core::ffi::c_void) {
     use windows_sys::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetClassNameW, GetTopWindow, GetWindow, GetWindowLongW, GetWindowThreadProcessId, IsIconic,
-        IsWindowVisible, SetForegroundWindow, GWL_EXSTYLE, GW_HWNDNEXT, GW_OWNER, WS_EX_NOACTIVATE,
-        WS_EX_TOOLWINDOW,
+        GetClassNameW, GetTopWindow, GetWindow, GetWindowLongW, IsIconic, IsWindowVisible,
+        SetForegroundWindow, GWL_EXSTYLE, GW_HWNDNEXT, GW_OWNER, WS_EX_NOACTIVATE,
+        WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
     };
     // The taskbar, its tray overflow and the desktop.
     const SHELL: [&str; 6] = [
@@ -178,37 +182,37 @@ fn focus_previous_app() {
         "Progman",
         "WorkerW",
     ];
-    let ours = std::process::id();
     // SAFETY: plain Win32 queries on window handles; a handle that has gone
     // away makes them return zero or fail, which skips it.
     unsafe {
-        let mut h = GetTopWindow(std::ptr::null_mut());
-        while !h.is_null() {
-            let mut pid = 0;
-            GetWindowThreadProcessId(h, &mut pid);
-            let ex = GetWindowLongW(h, GWL_EXSTYLE) as u32;
-            let mut cloaked: u32 = 0;
-            DwmGetWindowAttribute(
-                h,
-                DWMWA_CLOAKED as u32,
-                (&mut cloaked as *mut u32).cast(),
-                std::mem::size_of::<u32>() as u32,
-            );
-            let mut class = [0u16; 64];
-            let len = GetClassNameW(h, class.as_mut_ptr(), class.len() as i32).max(0) as usize;
-            let class = String::from_utf16_lossy(&class[..len]);
-            if pid != ours
-                && IsWindowVisible(h) != 0
-                && IsIconic(h) == 0
-                && GetWindow(h, GW_OWNER).is_null()
-                && ex & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) == 0
-                && cloaked == 0
-                && !SHELL.contains(&class.as_str())
-            {
-                SetForegroundWindow(h);
-                return;
+        for allow_topmost in [false, true] {
+            let mut h = GetTopWindow(std::ptr::null_mut());
+            while !h.is_null() {
+                let ex = GetWindowLongW(h, GWL_EXSTYLE) as u32;
+                let mut cloaked: u32 = 0;
+                DwmGetWindowAttribute(
+                    h,
+                    DWMWA_CLOAKED as u32,
+                    (&mut cloaked as *mut u32).cast(),
+                    std::mem::size_of::<u32>() as u32,
+                );
+                let mut class = [0u16; 64];
+                let len = GetClassNameW(h, class.as_mut_ptr(), class.len() as i32).max(0) as usize;
+                let class = String::from_utf16_lossy(&class[..len]);
+                if h != popup
+                    && IsWindowVisible(h) != 0
+                    && IsIconic(h) == 0
+                    && GetWindow(h, GW_OWNER).is_null()
+                    && ex & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) == 0
+                    && (allow_topmost || ex & WS_EX_TOPMOST == 0)
+                    && cloaked == 0
+                    && !SHELL.contains(&class.as_str())
+                {
+                    SetForegroundWindow(h);
+                    return;
+                }
+                h = GetWindow(h, GW_HWNDNEXT);
             }
-            h = GetWindow(h, GW_HWNDNEXT);
         }
     }
 }

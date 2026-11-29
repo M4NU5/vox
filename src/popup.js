@@ -90,12 +90,14 @@ async function renderVoice() {
     const id = settings.elevenlabs_voice_id.trim();
     $("voice-id").textContent = id ? `Voice ID ${id.length > 8 ? id.slice(0, 8) + "…" : id}` : "No Voice ID set";
     $("voice-id").title = id;
-    $("voice").removeAttribute("aria-describedby");
     return;
   }
   // Refilling a select the user is in would close it, so only on a new provider.
   if (filledFor !== p) {
-    fillOptions(sel, await voiceGroups(p));
+    const groups = await voiceGroups(p);
+    // The provider changed while the list loaded: the newer render fills it.
+    if (settings.provider !== p) return;
+    fillOptions(sel, groups);
     // Ask again next time if the list didn't come ("System default" is always there).
     const got = { piper: piperVoices, local: localVoices }[p];
     filledFor = !got || got.length ? p : null;
@@ -204,7 +206,11 @@ function renderHero() {
     buildHero(hero, shape);
     heroShape = shape;
     // Its button can go (Stop ends the reading), so focus doesn't drop to the page.
-    if (focused) (hero.querySelector(`[data-act="${focused}"]`) || $("voice")).focus();
+    if (focused) {
+      const same = hero.querySelector(`[data-act="${focused}"]`);
+      if (same) same.focus();
+      else focusPicker();
+    }
   }
   if (active) {
     const time = clock(reading.position_ms);
