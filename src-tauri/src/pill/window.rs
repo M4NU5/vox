@@ -467,7 +467,13 @@ fn update() {
         pill.level = smooth(pill.level, snapshot.level);
         pill.clock = super::clock(snapshot.position);
     }
+    let was = pill.lift.round();
     pill.lift += (inlay_lift(pill) - pill.lift) * 0.25;
+    if pill.lift.round() != was {
+        // The window moved under the pointer, so where it was means nothing
+        // until the mouse moves again.
+        pill.pointer = None;
+    }
     rehover(pill, now);
     let tip = tooltip(pill, hooks, now);
     let frame = frame(pill, now);
@@ -1042,6 +1048,7 @@ fn release(pill: &mut Pill, at: (f32, f32), now: f32) -> Option<Action> {
         pill.hover_since = now;
         Some(Action::Press(button))
     } else if on_the_orb {
+        pill.hover_since = now;
         match pill.stage {
             Stage::Starting => Some(Action::Cancel),
             Stage::Failed => Some(Action::OpenVox),
@@ -1060,7 +1067,7 @@ fn rehover(pill: &mut Pill, now: f32) {
     let (over, orb) = match pill.pointer {
         Some(at) => (
             hit(pill, at, now),
-            (!pill.stage.is_full() && on_orb(pill, at)).then_some(pill.stage),
+            (pill.orb_tip(now) && on_orb(pill, at)).then_some(pill.stage),
         ),
         None => (None, None),
     };
@@ -1361,6 +1368,26 @@ mod tests {
             (pill.hover, pill.hover_since),
             (Some(Button::Stop), now + 4.0)
         );
+    }
+
+    #[test]
+    fn a_parked_pointer_lights_nothing_while_the_pill_opens_or_once_it_leaves() {
+        let now = 10.0;
+        let mut pill = settled(Stage::Playing, now);
+        render(&mut pill, now, None);
+        let (left, top, k) = pill.origin;
+        pill.pointer = Some((left + Button::Back.x() * k, top + MIDDLE * k));
+        let mut opening = settled(Stage::Starting, now);
+        opening.origin = pill.origin;
+        opening.pointer = pill.pointer;
+        opening.go(Stage::Playing, now);
+        rehover(&mut opening, now + MORPH_OPEN / 2.0);
+        assert_eq!((opening.hover, opening.orb_hover), (None, None));
+        rehover(&mut pill, now);
+        assert_eq!(pill.hover, Some(Button::Back));
+        pill.pointer = None;
+        rehover(&mut pill, now);
+        assert_eq!((pill.hover, pill.orb_hover), (None, None));
     }
 
     #[test]
