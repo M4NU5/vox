@@ -273,6 +273,8 @@ pub fn run() {
                 log::error!("{e}");
             }
 
+            // The popup's page asks for the settings, so it opens only now.
+            popup::create(&handle)?;
             // System tray.
             build_tray(&handle)?;
 
@@ -312,6 +314,7 @@ pub fn run() {
             commands::open_settings,
             commands::quit_app,
             commands::fit_popup,
+            commands::hide_popup,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Vox");

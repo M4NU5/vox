@@ -201,7 +201,8 @@ function renderHero() {
     const focused = hero.contains(document.activeElement) ? document.activeElement.dataset.act : null;
     buildHero(hero, shape);
     heroShape = shape;
-    if (focused) hero.querySelector(`[data-act="${focused}"]`)?.focus();
+    // Its button can go (Stop ends the reading), so focus doesn't drop to the page.
+    if (focused) (hero.querySelector(`[data-act="${focused}"]`) || $("voice")).focus();
   }
   if (active) {
     const time = clock(reading.position_ms);
@@ -316,9 +317,9 @@ popup.onFocusChanged(({ payload: focused }) => {
   refresh();
 });
 
-// Esc closes it, and Windows gives focus back to the app you were in.
+// Esc closes it, and gives focus back to the app you were in.
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape") popup.hide();
+  if (e.key === "Escape") invoke("hide_popup");
 });
 
 $("test").addEventListener("click", () => {

@@ -91,6 +91,16 @@ fn state() -> std::sync::MutexGuard<'static, Popup> {
     POPUP.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Make the popup's window, hidden. Its config has `create: false`: Tauri
+/// makes the windows it creates before the app's setup, and a page loaded
+/// then can ask for the settings before they are there.
+pub fn create(app: &AppHandle) -> tauri::Result<()> {
+    if let Some(config) = app.config().app.windows.iter().find(|w| w.label == LABEL) {
+        tauri::WebviewWindowBuilder::from_config(app, config)?.build()?;
+    }
+    Ok(())
+}
+
 fn window(app: &AppHandle) -> Option<WebviewWindow> {
     app.get_webview_window(LABEL)
 }
@@ -126,17 +136,81 @@ pub fn icon_released(app: &AppHandle, icon: Rect) {
     let _ = w.set_focus();
 }
 
-/// Hide the popup. Returns whether it was open.
+/// Hide the popup. Returns whether it was open. If it had focus (Esc, or
+/// the read key), the app you were in gets it back: left to itself, Windows
+/// can give it to nothing, as it was opened from the taskbar.
 pub fn hide(app: &AppHandle) -> bool {
     let Some(w) = window(app) else {
         return false;
     };
     let open = w.is_visible().unwrap_or(false);
     if open {
+        let focused = w.is_focused().unwrap_or(false);
         state().hidden_at = Some(Instant::now());
         let _ = w.hide();
+        #[cfg(windows)]
+        if focused {
+            focus_previous_app();
+        }
+        #[cfg(not(windows))]
+        let _ = focused;
     }
     open
+}
+
+/// Give focus to the top window in the stacking order that belongs to
+/// another app and could have had it: the app you were in before the popup.
+/// Vox still has the right to set the foreground, since the popup had it.
+#[cfg(windows)]
+fn focus_previous_app() {
+    use windows_sys::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetClassNameW, GetTopWindow, GetWindow, GetWindowLongW, GetWindowThreadProcessId, IsIconic,
+        IsWindowVisible, SetForegroundWindow, GWL_EXSTYLE, GW_HWNDNEXT, GW_OWNER, WS_EX_NOACTIVATE,
+        WS_EX_TOOLWINDOW,
+    };
+    // The taskbar, its tray overflow and the desktop.
+    const SHELL: [&str; 6] = [
+        "Shell_TrayWnd",
+        "Shell_SecondaryTrayWnd",
+        "NotifyIconOverflowWindow",
+        "TopLevelWindowForOverflowXamlIsland",
+        "Progman",
+        "WorkerW",
+    ];
+    let ours = std::process::id();
+    // SAFETY: plain Win32 queries on window handles; a handle that has gone
+    // away makes them return zero or fail, which skips it.
+    unsafe {
+        let mut h = GetTopWindow(std::ptr::null_mut());
+        while !h.is_null() {
+            let mut pid = 0;
+            GetWindowThreadProcessId(h, &mut pid);
+            let ex = GetWindowLongW(h, GWL_EXSTYLE) as u32;
+            let mut cloaked: u32 = 0;
+            DwmGetWindowAttribute(
+                h,
+                DWMWA_CLOAKED as u32,
+                (&mut cloaked as *mut u32).cast(),
+                std::mem::size_of::<u32>() as u32,
+            );
+            let mut class = [0u16; 64];
+            let len = GetClassNameW(h, class.as_mut_ptr(), class.len() as i32).max(0) as usize;
+            let class = String::from_utf16_lossy(&class[..len]);
+            if pid != ours
+                && IsWindowVisible(h) != 0
+                && IsIconic(h) == 0
+                && GetWindow(h, GW_OWNER).is_null()
+                && ex & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) == 0
+                && cloaked == 0
+                && !SHELL.contains(&class.as_str())
+            {
+                SetForegroundWindow(h);
+                return;
+            }
+            h = GetWindow(h, GW_HWNDNEXT);
+        }
+    }
 }
 
 /// Hide the popup before a capture, and wait for its focus to go back to

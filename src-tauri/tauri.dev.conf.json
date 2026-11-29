@@ -17,6 +17,7 @@
       },
       {
         "label": "popup",
+        "create": false,
         "url": "popup.html",
         "title": "Vox Dev",
         "width": 340,

@@ -296,6 +296,12 @@ pub fn quit_app(app: AppHandle) {
     app.exit(0);
 }
 
+/// Esc in the popup.
+#[tauri::command]
+pub fn hide_popup(app: AppHandle) {
+    crate::popup::hide(&app);
+}
+
 /// The popup's page is `height` logical pixels tall.
 #[tauri::command]
 pub fn fit_popup(app: AppHandle, height: f64) {

@@ -3,5 +3,5 @@
   "identifier": "popup",
   "description": "Capabilities for the tray popup.",
   "windows": ["popup"],
-  "permissions": ["core:default", "core:window:allow-hide"]
+  "permissions": ["core:default"]
 }
