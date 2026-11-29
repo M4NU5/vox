@@ -93,7 +93,8 @@ fn state() -> std::sync::MutexGuard<'static, Popup> {
 
 /// Make the popup's window, hidden. Its config has `create: false`: Tauri
 /// makes the windows it creates before the app's setup, and a page loaded
-/// then can ask for the settings before they are there.
+/// then can ask for the settings before they are there. It also has
+/// `focus: false`, or the hidden window takes focus from Settings at launch.
 pub fn create(app: &AppHandle) -> tauri::Result<()> {
     if let Some(config) = app.config().app.windows.iter().find(|w| w.label == LABEL) {
         tauri::WebviewWindowBuilder::from_config(app, config)?.build()?;
