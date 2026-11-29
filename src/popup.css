@@ -1,0 +1,77 @@
+/* The tray popup. Colours and shared controls come from styles.css; the
+   window itself is opaque, and Windows draws its corners and shadow. */
+/* It scrolls only when the screen is too short for it, without a bar that
+   would narrow the page and change its height again. */
+html { overflow-y: auto; scrollbar-width: none; }
+html::-webkit-scrollbar { display: none; }
+body.popup { height: auto; }
+body.popup { background: var(--pop); user-select: none; cursor: default; }
+.pop { padding: 16px; }
+
+.pop-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; height: 28px; margin-bottom: 12px; }
+.pop .brand { padding: 0; }
+.pop-head .status { align-items: center; min-width: 0; }
+.pop-head .status span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pop-head .status .dot { margin-top: 0; }
+
+/* the hero: a hint when idle, the reading and its controls while reading */
+.hero { min-height: 50px; display: flex; align-items: center; gap: 8px; }
+.hero.live { border-radius: 9px; border: 1px solid var(--line); background: var(--surface); padding: 0 6px 0 12px; }
+.hero p { margin: 0; line-height: 1.9; }
+.hero kbd { margin: 0 1px; }
+.hero .keys-hint { white-space: nowrap; }
+.rl { flex: 1; min-width: 0; font-size: 13.5px; font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+/* level bars: moving while playing, dots when paused or starting, a slow wave when catching up */
+.eq { display: inline-flex; align-items: center; gap: 3px; height: 22px; color: var(--accent); flex: none; }
+.eq i { width: 3px; border-radius: 3px; background: currentColor; height: 30%; animation: eq 1s ease-in-out infinite; }
+.eq i:nth-child(2) { animation-delay: -.7s; }
+.eq i:nth-child(3) { animation-delay: -.2s; }
+.eq i:nth-child(4) { animation-delay: -.9s; }
+.eq i:nth-child(5) { animation-delay: -.45s; }
+@keyframes eq { 0%, 100% { height: 18%; } 50% { height: 100%; } }
+@keyframes eqw { 0%, 100% { height: 4px; } 50% { height: 10px; } }
+.eq.dots i { animation: none; height: 4px; }
+.eq.wave i { animation-name: eqw; }
+@media (prefers-reduced-motion: reduce) {
+  .eq i { animation: none !important; }
+  .eq:not(.dots) i:nth-child(odd) { height: 70%; }
+}
+
+/* transport */
+.tp { display: inline-flex; align-items: center; }
+.tb { width: 28px; height: 28px; border-radius: 50%; border: 0; background: none; display: grid; place-items: center; cursor: pointer; flex: none; padding: 0; }
+.tb:hover { background: var(--tint); }
+.sep { width: 1px; height: 16px; background: var(--hair); margin: 0 3px; flex: none; }
+svg.seek { width: 18px; height: 18px; }
+svg.seek text { fill: currentColor; }
+
+/* voice and speed */
+.qrow { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 38px; margin-top: 6px; }
+.qrow > :first-child { color: var(--muted); flex: none; }
+.qval { min-width: 0; display: flex; justify-content: flex-end; }
+.qval select { max-width: 220px; }
+.voice-id { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pop .seg.speeds span { padding: 0 5px; font-size: 12px; height: 28px; display: grid; place-items: center; }
+.note { color: var(--muted); font-size: 12px; margin: 6px 0 0; }
+.note.warn { color: var(--warn); }
+
+/* menu items: ink, not accent */
+hr { border: 0; border-top: 1px solid var(--hair); margin: 8px 0; }
+.mi {
+  display: flex;
+  align-items: center;
+  height: 32px;
+  padding: 0 8px;
+  margin: 0 -8px;
+  width: calc(100% + 16px);
+  border: 0;
+  background: none;
+  border-radius: 6px;
+  cursor: pointer;
+  text-align: left;
+  color: var(--ink);
+}
+.mi:hover { background: var(--tint); }
+
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }

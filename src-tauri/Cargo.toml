@@ -65,10 +65,12 @@ vox-engine = { path = "engine", default-features = false }
 bzip2 = "0.6"
 
 # The low-level keyboard hook behind the single-key read tap, the reading
-# pill's window, drawn with GDI+, and the clipboard's change counter.
+# pill's window, drawn with GDI+, the clipboard's change counter, and
+# handing focus back when the tray popup closes.
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
+    "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     "Win32_Graphics_GdiPlus",
     "Win32_System_DataExchange",

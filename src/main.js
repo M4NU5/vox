@@ -1,10 +1,9 @@
 const { invoke } = window.__TAURI__.core;
 const opener = window.__TAURI__.opener;
 const { listen } = window.__TAURI__.event;
+const thisWindow = window.__TAURI__.window.getCurrentWindow().label;
 
 const $ = (id) => document.getElementById(id);
-const isWindows = navigator.userAgent.includes("Windows");
-const isMac = navigator.userAgent.includes("Mac");
 
 // ---------------------------------------------------------------------------
 // State
@@ -18,13 +17,6 @@ const hasKey = { openai: false, elevenlabs: false };
 const kokoro = { state: "", pct: null, message: "", error: "" };
 const piper = { state: "", pct: null, message: "", error: "", voice: "" };
 
-const NAMES = {
-  kokoro: "Kokoro",
-  piper: "Local HD",
-  openai: "OpenAI",
-  elevenlabs: "ElevenLabs",
-  local: "System voice",
-};
 const HINTS = {
   kokoro:
     "The best free voice. Kokoro runs on this PC. The model (about 350 MB) downloads once, then works offline. Beta: each reading takes a few seconds to start.",
@@ -37,6 +29,8 @@ const HINTS = {
 // Load
 // ---------------------------------------------------------------------------
 async function boot() {
+  fillOptions($("kokoro-voice"), KOKORO_VOICES);
+  fillOptions($("openai-voice"), OPENAI_VOICES);
   try {
     const s = await invoke("get_settings");
     applySettings(s);
@@ -45,6 +39,8 @@ async function boot() {
     await loadPiperVoices(s.piper_voice);
     await refreshPiperStatus();
     await refreshKokoroStatus();
+    // The popup may have saved something while the lists loaded.
+    if (popupSaved) showSaved(popupSaved);
     // Only now do the pages take input and changes save: before this,
     // half-filled fields would overwrite the stored settings.
     loaded = true;
@@ -68,7 +64,7 @@ function applySettings(s) {
   $("local-rate").value = s.local_rate;
   $("rate-out").textContent = s.local_rate;
 
-  setSpeed(s.speed);
+  setSpeed(speedRadios(), s.speed);
   limitSpeeds(s.provider);
   $("restore-clipboard").checked = s.restore_clipboard;
   $("show-pill").checked = s.show_pill;
@@ -188,22 +184,8 @@ function showSaveError(err, sent) {
 }
 
 function setSave(text, isError, detail) {
-  const el = $("save-status");
-  el.className = "status" + (isError ? " warn" : "");
-  el.title = detail || "";
-  el.replaceChildren(dot(isError ? "warn" : ""), span(text));
+  showStatus($("save-status"), [text, isError ? "warn" : ""], detail);
 }
-
-const dot = (kind) => {
-  const i = document.createElement("i");
-  i.className = "dot " + (kind || "");
-  return i;
-};
-const span = (text) => {
-  const s = document.createElement("span");
-  s.textContent = text;
-  return s;
-};
 
 // Everything but the API keys saves on change. Text fields fire change when
 // they lose focus (or on Enter); the range fires it on release.
@@ -243,55 +225,23 @@ $("provider").addEventListener("change", (e) => {
 
 // The engine's state, in the sidebar footer.
 function renderEngineStatus() {
-  const name = NAMES[currentProvider];
-  let text = name + " ready";
-  let kind = "";
-  if (currentProvider === "openai" || currentProvider === "elevenlabs") {
-    if (hasKey[currentProvider]) text = name + " key saved";
-    else [text, kind] = [name + " needs a key", "warn"];
-  } else if (currentProvider === "kokoro" || currentProvider === "piper") {
-    const d = currentProvider === "kokoro" ? kokoro : piper;
-    if (!d.state) [text, kind] = ["Loading…", "busy"];
-    else if (d.state === "none") [text, kind] = [name + " not downloaded", "warn"];
-    else if (d.state === "loading")
-      [text, kind] = [name + " downloading" + (d.pct == null ? "" : ` ${d.pct}%`), "busy"];
-    else if (d.state === "failed") [text, kind] = [name + " download failed", "warn"];
-    else if (d.state === "missing") [text, kind] = [name + " engine missing", "warn"];
-  }
-  const el = $("engine-status");
-  el.className = "status" + (kind === "warn" ? " warn" : "");
-  el.replaceChildren(dot(kind), span(text));
+  const download = currentProvider === "kokoro" ? kokoro : piper;
+  showStatus($("engine-status"), engineStatus(currentProvider, hasKey, download));
 }
 
 // ---------------------------------------------------------------------------
 // Speed
 // ---------------------------------------------------------------------------
 const speedRadios = () => document.querySelectorAll('input[name="speed"]');
-// ElevenLabs reads at 1.2x at most (src-tauri/src/tts/elevenlabs.rs).
-const SPEED_LIMITS = { elevenlabs: 1.2 };
-
-function setSpeed(speed) {
-  for (const r of speedRadios()) r.checked = Math.abs(parseFloat(r.value) - speed) < 0.01;
-}
 
 function currentSpeed() {
   const r = document.querySelector('input[name="speed"]:checked');
   return r ? parseFloat(r.value) : 1.0;
 }
 
-// Grey out the speeds a provider can't reach, and say why. A faster saved
-// speed is kept, for when the user switches back.
-// A checked radio stays enabled (only marked aria-disabled), because a
-// group whose checked radio is disabled drops out of the Tab order.
+// Grey out the speeds the provider can't reach, and say why.
 function limitSpeeds(provider) {
-  const limit = SPEED_LIMITS[provider] ?? Infinity;
-  for (const r of speedRadios()) {
-    const over = parseFloat(r.value) > limit + 1e-9;
-    r.disabled = over && !r.checked;
-    if (over) r.setAttribute("aria-disabled", "true");
-    else r.removeAttribute("aria-disabled");
-  }
-  $("speed-note").hidden = limit === Infinity;
+  $("speed-note").hidden = !limitSpeedRadios(speedRadios(), provider);
 }
 speedRadios().forEach((r) => r.addEventListener("change", () => limitSpeeds(currentProvider)));
 
@@ -378,21 +328,8 @@ document.querySelectorAll("input.key").forEach((input) => {
 });
 
 // ---------------------------------------------------------------------------
-// Voice lists. A stored voice the list no longer has keeps an option, so a
-// save doesn't quietly replace it.
+// Voice lists
 // ---------------------------------------------------------------------------
-function keepSelected(sel, selected) {
-  if (!selected) return;
-  sel.value = selected;
-  if (sel.value !== selected) {
-    const opt = document.createElement("option");
-    opt.value = selected;
-    opt.textContent = selected;
-    sel.appendChild(opt);
-    sel.value = selected;
-  }
-}
-
 async function loadLocalVoices(selected) {
   const sel = $("local-voice");
   try {
@@ -634,9 +571,6 @@ $("local-rate").addEventListener("input", (e) => {
 // ---------------------------------------------------------------------------
 // Shortcut recorder: click, then press the keys. Esc cancels.
 // ---------------------------------------------------------------------------
-const KEY_NAMES = { CmdOrControl: isMac ? "Cmd" : "Ctrl", Super: isWindows ? "Win" : "Super", Up: "↑", Down: "↓", Left: "←", Right: "→" };
-const keyParts = (acc) => acc.split("+").filter(Boolean).map((k) => KEY_NAMES[k] || k);
-const display = (acc) => keyParts(acc).join("+");
 
 function renderHotkey(which, recording) {
   const btn = $(`${which}-hotkey`);
@@ -720,7 +654,7 @@ for (const which of ["read", "stop"]) {
   });
 }
 
-$("skip-keys").textContent = `${display("CmdOrControl+Alt+Left")} and ${display("CmdOrControl+Alt+Right")}`;
+$("skip-keys").textContent = SKIP_KEYS.map(display).join(" and ");
 
 // The single-key tap and the reading pill are Windows only.
 if (!isWindows) {
@@ -750,5 +684,25 @@ document.querySelectorAll("[data-open]").forEach((a) => {
     opener.openUrl(a.dataset.open);
   });
 });
+
+// The tray popup changed a setting: show it here too. This window's own
+// saves come back as well, and are skipped: a queued save would otherwise
+// see its fields put back to the last saved values.
+let popupSaved = null;
+listen("settings-changed", (e) => {
+  if (e.payload.from === thisWindow) return;
+  if (loaded) showSaved(e.payload.settings);
+  else popupSaved = e.payload.settings; // boot shows it once the lists are in
+});
+
+function showSaved(s) {
+  applySettings(s);
+  // Their lists load once in boot, so applySettings leaves them alone.
+  keepSelected($("piper-voice"), s.piper_voice);
+  if (s.local_voice) keepSelected($("local-voice"), s.local_voice);
+  else $("local-voice").value = "";
+  if (currentProvider === "piper") refreshPiperStatus();
+  if (currentProvider === "kokoro") refreshKokoroStatus();
+}
 
 boot();

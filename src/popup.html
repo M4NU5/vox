@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Vox</title>
+    <link rel="stylesheet" href="styles.css" />
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body class="popup">
+    <div class="pop" id="pop">
+      <div class="pop-head">
+        <span class="brand">
+          <svg class="i" viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="6" width="2.2" height="4" rx="1.1"/><rect x="5.1" y="3" width="2.2" height="10" rx="1.1"/><rect x="8.7" y="1" width="2.2" height="14" rx="1.1"/><rect x="12.3" y="5" width="2.2" height="6" rx="1.1"/></svg>
+          Vox
+        </span>
+        <span class="status" id="engine-status"><i class="dot busy"></i><span>Loading…</span></span>
+      </div>
+
+      <!-- Idle: how to read. Reading: its state and controls. -->
+      <div class="hero" id="hero"></div>
+      <span class="sr-only" id="announce" aria-live="polite"></span>
+
+      <div class="qrow">
+        <label for="voice">Voice</label>
+        <span class="qval">
+          <select id="voice"></select>
+          <span class="voice-id" id="voice-id" hidden></span>
+        </span>
+      </div>
+      <div class="qrow" id="speed-row">
+        <span id="speed-label">Speed</span>
+        <div class="seg speeds" role="radiogroup" aria-labelledby="speed-label">
+          <label><input type="radio" name="speed" value="1.0" /><span>1.0×</span></label>
+          <label><input type="radio" name="speed" value="1.2" /><span>1.2×</span></label>
+          <label><input type="radio" name="speed" value="1.4" /><span>1.4×</span></label>
+          <label><input type="radio" name="speed" value="1.6" /><span>1.6×</span></label>
+          <label><input type="radio" name="speed" value="1.8" /><span>1.8×</span></label>
+          <label><input type="radio" name="speed" value="2.0" /><span>2.0×</span></label>
+        </div>
+      </div>
+      <p class="note warn" id="speed-note" hidden>ElevenLabs reads at 1.2× at most.</p>
+      <p class="note" id="next-note" hidden>Applies to the next reading.</p>
+      <p class="note warn" id="save-error" hidden></p>
+      <hr />
+      <button class="mi" id="test">Test voice</button>
+      <button class="mi" id="settings">Settings…</button>
+      <hr />
+      <button class="mi" id="quit">Quit</button>
+    </div>
+
+    <script src="common.js"></script>
+    <script src="popup.js"></script>
+  </body>
+</html>

@@ -10,6 +10,8 @@
   --line: #E5DFE1;
   --accent: #C5513E;
   --accent-ink: #B44634;
+  /* the tray popup's fill */
+  --pop: #FBF8F4;
   --hair: rgba(53, 45, 58, .16);
   --ok: #1D6F3F;
   --warn: #8F4A0C;
@@ -27,6 +29,7 @@
     --line: #3B4C5A;
     --accent: #A7D6F5;
     --accent-ink: #A7D6F5;
+    --pop: #223949;
     --hair: rgba(255, 255, 255, .16);
     --ok: #6FD596;
     --warn: #F3AC62;

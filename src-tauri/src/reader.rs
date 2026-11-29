@@ -11,7 +11,7 @@ use tauri_plugin_notification::NotificationExt;
 use crate::latency::{self, Stage, TraceId};
 use crate::narrator::{Listener, Narrator};
 use crate::normalise;
-use crate::settings::Settings;
+use crate::settings::{Provider, Settings};
 use crate::tts::{self, ChunkEngine};
 
 /// Shared application state, managed by Tauri and reachable from hotkey handlers.
@@ -19,6 +19,9 @@ pub struct AppState {
     pub settings: Arc<Mutex<Settings>>,
     /// What is being read aloud.
     pub narrator: Arc<Narrator>,
+    /// The provider of the latest reading, which a change in Settings
+    /// doesn't touch until the next one.
+    pub reading_provider: Mutex<Provider>,
 }
 
 /// Tells the rest of the app about the Narrator's readings.
@@ -188,6 +191,11 @@ pub fn speak_text(app: &AppHandle, settings: &Settings, text: &str, trace: Trace
         settings.provider,
         text.chars().count()
     );
+    let state: tauri::State<AppState> = app.state();
+    *state
+        .reading_provider
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = settings.provider;
     narrator(app).read(text, || ChunkEngine::open(app, settings), trace);
 }
 
@@ -225,6 +233,8 @@ pub fn read_selection(app: &AppHandle) {
     let app = app.clone();
     std::thread::spawn(move || {
         let settings = current_settings(&app);
+        // The copy shortcut has to reach the app with the selection.
+        crate::popup::hide_for_capture(&app);
 
         let captured = capture_selection(settings.restore_clipboard);
         if let Ok(text) = &captured {

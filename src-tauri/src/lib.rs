@@ -10,6 +10,7 @@ mod narrator;
 pub mod normalise;
 mod pill;
 mod player;
+mod popup;
 mod reader;
 mod reading;
 mod settings;
@@ -178,14 +179,27 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
             "quit" => app.exit(0),
             _ => {}
         })
+        // Left-click toggles the popup. Right-click opens the menu above.
         .on_tray_icon_event(|tray, event| {
-            if let TrayIconEvent::Click {
-                button: MouseButton::Left,
-                button_state: MouseButtonState::Up,
-                ..
-            } = event
-            {
-                show_main(tray.app_handle());
+            let app = tray.app_handle();
+            match event {
+                TrayIconEvent::Click {
+                    button: MouseButton::Left,
+                    button_state: MouseButtonState::Down,
+                    ..
+                }
+                // Windows sends this in place of a quick second press.
+                | TrayIconEvent::DoubleClick {
+                    button: MouseButton::Left,
+                    ..
+                } => popup::icon_pressed(app),
+                TrayIconEvent::Click {
+                    button: MouseButton::Left,
+                    button_state: MouseButtonState::Up,
+                    rect,
+                    ..
+                } => popup::icon_released(app, rect),
+                _ => {}
             }
         })
         .build(app)?;
@@ -228,6 +242,7 @@ pub fn run() {
             let state = AppState {
                 settings: Arc::new(Mutex::new(loaded.clone())),
                 narrator: Narrator::new(Player::new(), reader::AppListener(handle.clone())),
+                reading_provider: Mutex::default(),
             };
             app.manage(state);
 
@@ -258,22 +273,33 @@ pub fn run() {
                 log::error!("{e}");
             }
 
+            // The popup's page asks for the settings, so it opens only now.
+            // Without it, the tray and its menu still work.
+            if let Err(e) = popup::create(&handle) {
+                log::error!("tray popup: {e}");
+            }
             // System tray.
             build_tray(&handle)?;
 
             Ok(())
         })
-        // Closing the window hides it to the tray instead of quitting.
-        .on_window_event(|window, event| {
-            if let WindowEvent::CloseRequested { api, .. } = event {
+        .on_window_event(|window, event| match event {
+            // Closing a window hides it to the tray instead of quitting.
+            WindowEvent::CloseRequested { api, .. } => {
                 api.prevent_close();
                 let _ = window.hide();
             }
+            // The popup closes when you click away from it.
+            WindowEvent::Focused(false) if window.label() == popup::LABEL => {
+                popup::hide(window.app_handle());
+            }
+            _ => {}
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_settings,
             commands::get_provider_status,
             commands::save_settings,
+            commands::update_settings,
             commands::set_api_key,
             commands::has_api_key,
             commands::list_local_voices,
@@ -285,6 +311,13 @@ pub fn run() {
             commands::read_now,
             commands::stop_playback,
             commands::test_voice,
+            commands::reading_state,
+            commands::pause_reading,
+            commands::skip_reading,
+            commands::open_settings,
+            commands::quit_app,
+            commands::fit_popup,
+            commands::hide_popup,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Vox");

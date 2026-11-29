@@ -51,7 +51,6 @@ pub trait Listener: Send + Sync {
 }
 
 /// What the reading pill needs to draw a frame.
-#[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Peek {
     pub state: State,
@@ -91,8 +90,10 @@ impl Narrator {
     ) {
         // The reading this replaces tells the listener it ended.
         let generation = self.halt();
+        self.slot().set_opening(generation, true);
 
-        let mut engine = match open() {
+        // Installing the reading ends the opening, as does a stop.
+        let mut engine = match open().inspect_err(|_| self.slot().set_opening(generation, false)) {
             Ok(engine) => engine,
             // A stop or newer read since makes this failure old news.
             Err(e) if !self.slot().is_current(generation) => {
@@ -183,6 +184,11 @@ impl Narrator {
         self.current().is_some()
     }
 
+    /// A read is opening its engine, so has no reading to peek at yet.
+    pub fn is_opening(&self) -> bool {
+        self.slot().is_opening()
+    }
+
     /// Pause if playing or loading, resume if paused. `None` when idle.
     pub fn toggle_pause(&self) -> Option<State> {
         let reading = self.current()?;
@@ -205,7 +211,6 @@ impl Narrator {
     }
 
     /// The current reading's state, without waking its synthesis worker.
-    #[cfg_attr(not(windows), allow(dead_code))]
     pub fn peek(&self) -> Option<Peek> {
         let reading = self.slot().current()?;
         let shared = &reading.shared;
@@ -371,6 +376,7 @@ mod tests {
         let (n, output, recorder) = narrator();
         n.read(TEXT, fake, TraceId::NONE);
         assert!(n.is_active());
+        assert!(!n.is_opening());
         assert!(output.drain() > 0);
         assert!(eventually(|| !n.is_active()));
         assert!(eventually(|| n.peek().is_none()));
@@ -382,6 +388,7 @@ mod tests {
         let (n, output, recorder) = narrator();
         n.read(TEXT, || Err::<Fake, _>("no voice".into()), TraceId::NONE);
         assert_eq!(recorder.failures(), ["no voice"]);
+        assert!(!n.is_opening());
         assert!(!n.is_active());
         assert!(output.played.lock().unwrap().is_empty());
     }
@@ -428,9 +435,12 @@ mod tests {
             reader.read(TEXT, open, TraceId::NONE);
         });
         opening_rx.recv_timeout(WAIT).unwrap();
+        assert!(n.is_opening());
         n.stop();
+        assert!(!n.is_opening(), "Stop ends the opening at once");
         release_tx.send(()).unwrap();
         read.join().unwrap();
+        assert!(!n.is_opening());
         assert!(!n.is_active());
         assert!(n.peek().is_none());
         assert!(recorder.failures().is_empty());
