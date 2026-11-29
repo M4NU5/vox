@@ -7,7 +7,7 @@
 use std::f32::consts::{PI, TAU};
 use std::ffi::c_void;
 use std::ptr::{null, null_mut};
-use std::sync::atomic::{AtomicPtr, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -78,8 +78,8 @@ pub enum Action {
     Press(Button),
     /// The orb was clicked while waiting for the first audio.
     Cancel,
-    /// The failure mark was clicked.
-    ShowDetails,
+    /// The failed orb was clicked.
+    OpenVox,
 }
 
 /// How the pill reads the app and acts on it. Tests pass fakes.
@@ -96,6 +96,8 @@ static WINDOW: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
 static FAILED_AT: Mutex<Option<Instant>> = Mutex::new(None);
 /// The pill while it shows. Only the pill's thread touches it.
 static PILL_STATE: Mutex<Option<Pill>> = Mutex::new(None);
+/// A system setting changed, so animation effects may have been turned on or off.
+static MOTION_CHANGED: AtomicBool = AtomicBool::new(false);
 
 /// Starts the pill for the app.
 pub fn start(app: AppHandle) -> Result<(), String> {
@@ -207,7 +209,7 @@ fn act(app: &AppHandle, action: Action) {
         Action::Press(Button::Forward) => crate::reader::skip(&app, true),
         Action::Press(Button::PlayPause) => crate::reader::toggle_pause(&app),
         Action::Press(Button::Stop) | Action::Cancel => crate::reader::trigger_stop(&app),
-        Action::ShowDetails => {
+        Action::OpenVox => {
             *lock(&FAILED_AT) = None;
             crate::show_main(&app);
         }
@@ -302,16 +304,19 @@ impl Pill {
         if stage == self.stage {
             return;
         }
-        // A press on the orb counts only for the stage it was made in.
+        // A press or hover on the orb counts only for the stage it was made
+        // in, since the orb does something else once it changes.
         self.pressed_orb = false;
+        self.orb_hover = false;
         if stage.is_full() == self.stage.is_full() && stage != Stage::Hidden {
             // Same shape: only the content changes.
             self.stage = stage;
             return;
         }
+        // The buttons move or go, so a press held across it counts for nothing.
+        self.pressed = None;
         let current = frame(self, now);
         self.from = current.look;
-        self.orb_hover = false;
         self.duration = if stage.is_full() { MORPH_OPEN } else { MORPH };
         self.previous = self.stage;
         self.stage = stage;
@@ -320,7 +325,9 @@ impl Pill {
 
     /// Done morphing and not leaving.
     fn settled(&self, now: f32) -> bool {
-        self.leaving_at.is_none() && now - self.since >= self.duration
+        self.leaving_at.is_none()
+            && now - self.since >= self.duration
+            && now - self.shown_at >= FADE
     }
 
     /// Ready for clicks: the full pill, settled.
@@ -382,15 +389,13 @@ fn frame(pill: &Pill, now: f32) -> Frame {
             height,
             fill: mix(pill.from.fill, target.fill, eased),
         },
-        // Closing, the content goes sooner, before the orb cuts it in half.
+        // Shrinking to the orb, the content goes sooner, before the orb
+        // cuts it in half. Hidden and the orb stages share a shape, so this
+        // never jumps back when a reading starts mid-close.
         old: if t >= 1.0 {
             0.0
         } else {
-            let fade = if pill.stage == Stage::Hidden {
-                0.2
-            } else {
-                0.45
-            };
+            let fade = if pill.stage.is_full() { 0.45 } else { 0.2 };
             1.0 - (t / fade).min(1.0)
         },
         new: ((t - 0.35) / 0.55).clamp(0.0, 1.0),
@@ -449,6 +454,9 @@ fn update() {
         }
     }
     let Some(pill) = guard.as_mut() else { return };
+    if MOTION_CHANGED.swap(false, Ordering::SeqCst) {
+        pill.motion = animations_on();
+    }
     if snapshot.stage != Stage::Hidden {
         pill.level = smooth(pill.level, snapshot.level);
         pill.clock = super::clock(snapshot.position);
@@ -579,12 +587,10 @@ fn draw(
         .inflate(grow);
         canvas.round(shadow, radius + grow, 0x0C00_0000);
     }
-    // The starting orb's ring breathes just outside it. The fill covers
-    // what overlaps as the orb opens into the pill.
-    for (stage, opacity) in [(pill.previous, frame.old), (pill.stage, frame.new)] {
-        if stage == Stage::Starting && opacity > 0.0 {
-            view.ring(opacity);
-        }
+    // The starting orb's ring breathes just outside it. It goes as soon as
+    // the orb starts to open, since the pill is narrower than the ring.
+    if pill.stage == Stage::Starting && frame.new > 0.0 {
+        view.ring(frame.new);
     }
     canvas.round(shape, radius, frame.look.fill);
     canvas.outline(shape, radius, 0xFF00_0000 | BORDER, hairline(s));
@@ -628,18 +634,19 @@ impl View<'_> {
     /// The starting orb's ring, 5 px outside it, breathing in and out.
     fn ring(&self, opacity: f32) {
         let k = self.origin.2;
-        // Still, it rests fully in, as the design's ring does with no animation.
-        let breathe = if self.pill.motion {
-            0.5 - 0.5 * (TAU * self.now / 1.6).cos()
+        // Still, it rests full size and fully drawn, as the design's ring
+        // does with no animation.
+        let (scale, strength) = if self.pill.motion {
+            let breathe = 0.5 - 0.5 * (TAU * self.now / 1.6).cos();
+            (0.92 + 0.08 * breathe, 0.2 + 0.7 * breathe)
         } else {
-            1.0
+            (1.0, 1.0)
         };
-        let scale = 0.92 + 0.08 * breathe;
         self.canvas.arc(
             self.centre,
             (ORB / 2.0 + 4.0) * scale * k,
             (0.0, 360.0),
-            alpha(ACCENT, (0.2 + 0.7 * breathe) * opacity),
+            alpha(ACCENT, strength * opacity),
             2.0 * k,
         );
     }
@@ -742,7 +749,7 @@ impl View<'_> {
         }
         // A hairline on whole pixels, like the border.
         let (x, top) = self.at(SEPARATOR_X, MIDDLE - 8.0);
-        let line = hairline(k);
+        let line = hairline(self.pill.scale);
         let separator = Rect {
             x: (x - line / 2.0).round(),
             y: top,
@@ -828,7 +835,7 @@ impl View<'_> {
             h,
         };
         canvas.round(area, 6.0 * s, alpha(TIP, tip.opacity));
-        canvas.outline(area, 6.0 * s, alpha(BORDER, tip.opacity), s);
+        canvas.outline(area, 6.0 * s, alpha(BORDER, tip.opacity), hairline(s));
         let text = |x: f32, w: f32, text: &str, rgb: u32| {
             let area = Rect {
                 x,
@@ -1021,7 +1028,7 @@ fn release(pill: &mut Pill, at: (f32, f32), now: f32) -> Option<Action> {
     } else if on_the_orb {
         match pill.stage {
             Stage::Starting => Some(Action::Cancel),
-            Stage::Failed => Some(Action::ShowDetails),
+            Stage::Failed => Some(Action::OpenVox),
             _ => None,
         }
     } else {
@@ -1088,9 +1095,8 @@ unsafe extern "system" fn window_proc(
         }
         WM_MOUSEACTIVATE => MA_NOACTIVATE as LRESULT,
         WM_SETTINGCHANGE => {
-            if let Some(pill) = lock(&PILL_STATE).as_mut() {
-                pill.motion = animations_on();
-            }
+            // Read on the next frame, outside this sent message.
+            MOTION_CHANGED.store(true, Ordering::SeqCst);
             if let Some(hooks) = HOOKS.get() {
                 (hooks.settings_changed)();
             }
@@ -1263,13 +1269,41 @@ mod tests {
         pill.go(Stage::Failed, now + 1.3);
         assert_eq!(release(&mut pill, back, now + 1.4), None);
         press(&mut pill, back, now + 1.5);
-        assert_eq!(
-            release(&mut pill, back, now + 1.6),
-            Some(Action::ShowDetails)
-        );
+        assert_eq!(release(&mut pill, back, now + 1.6), Some(Action::OpenVox));
         // A drag from elsewhere released on the orb does nothing.
-        pill.pressed_orb = false;
-        assert_eq!(release(&mut pill, back, now + 1.7), None);
+        press(&mut pill, (left - 5.0 * k, top), now + 1.7);
+        assert_eq!(release(&mut pill, back, now + 1.8), None);
+    }
+
+    #[test]
+    fn a_press_held_while_the_pill_closes_and_reopens_does_nothing() {
+        let now = 10.0;
+        let mut pill = settled(Stage::Playing, now);
+        render(&mut pill, now, None);
+        let (left, top, k) = pill.origin;
+        let stop = (left + Button::Stop.x() * k, top + MIDDLE * k);
+        press(&mut pill, stop, now);
+        pill.go(Stage::Starting, now + 0.1);
+        pill.go(Stage::Playing, now + 1.0);
+        assert_eq!(release(&mut pill, stop, now + 2.0), None);
+    }
+
+    #[test]
+    fn closing_content_never_comes_back() {
+        // Stop, then a new reading while the pill is still closing.
+        let now = 10.0;
+        let mut pill = settled(Stage::Playing, now);
+        pill.go(Stage::Hidden, now);
+        let mut last = 1.0;
+        for step in 0..40 {
+            let at = now + step as f32 * 0.01;
+            if step == 15 {
+                pill.go(Stage::Starting, at);
+            }
+            let old = frame(&pill, at).old;
+            assert!(old <= last, "{at}: {old} after {last}");
+            last = old;
+        }
     }
 
     #[test]
@@ -1365,6 +1399,8 @@ mod tests {
         };
         let mut morphing = settled(Stage::Starting, now);
         morphing.go(Stage::Playing, now);
+        let mut early = settled(Stage::Starting, now);
+        early.go(Stage::Playing, now);
         let mut leaving = settled(Stage::Playing, now);
         leaving.go(Stage::Hidden, now);
         leaving.leaving_at = Some(now + MORPH * 0.6);
@@ -1393,6 +1429,7 @@ mod tests {
                 Some(&cancel),
             ),
             ("2-opening", morphing, now + MORPH_OPEN * 0.45, None),
+            ("2-opening-early", early, now + MORPH_OPEN * 0.1, None),
             ("3-playing", hovered_pause, now, Some(&pause)),
             ("4-paused", settled(Stage::Paused, now), now, None),
             ("5-catching-up", settled(Stage::CatchingUp, now), now, None),
@@ -1402,6 +1439,7 @@ mod tests {
             ("9-still-playing", still(Stage::Playing), now, None),
             ("9-still-catching-up", still(Stage::CatchingUp), now, None),
             ("9-still-paused", still(Stage::Paused), now, None),
+            ("9-still-starting", still(Stage::Starting), now, None),
         ];
         // PNG's encoder in GDI+.
         let png = windows_sys::core::GUID::from_u128(0x557cf406_1a04_11d3_9a73_0000f81ef32e);
