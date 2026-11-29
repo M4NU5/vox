@@ -165,15 +165,15 @@ pub fn hide(app: &AppHandle) -> bool {
 /// `popup`, that could have had it: the window you were in before the popup.
 /// Always-on-top windows come first in that order, so they are passed over
 /// unless nothing else qualifies. The cost: if you were in a pinned
-/// always-on-top window, focus goes to the window under it instead. Vox still has the right to set the
-/// foreground, since the popup had it.
+/// always-on-top window, focus goes to the window under it instead. Vox
+/// still has the right to set the foreground, since the popup had it.
 #[cfg(windows)]
 fn focus_previous_app(popup: *mut core::ffi::c_void) {
     use windows_sys::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         GetClassNameW, GetLastActivePopup, GetTopWindow, GetWindow, GetWindowLongW, IsIconic,
-        IsWindowVisible, SetForegroundWindow, GWL_EXSTYLE, GW_HWNDNEXT, GW_OWNER, WS_EX_NOACTIVATE,
-        WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+        IsWindowVisible, SetForegroundWindow, GWL_EXSTYLE, GW_HWNDNEXT, GW_OWNER, WS_EX_LAYERED,
+        WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
     };
     // The taskbar, its tray overflow and the desktop.
     const SHELL: [&str; 6] = [
@@ -205,8 +205,10 @@ fn focus_previous_app(popup: *mut core::ffi::c_void) {
                     && IsWindowVisible(h) != 0
                     && IsIconic(h) == 0
                     && GetWindow(h, GW_OWNER).is_null()
-                    // Overlays that take no input or focus.
-                    && ex & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT) == 0
+                    && ex & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) == 0
+                    // Click-through overlays.
+                    && ex & (WS_EX_LAYERED | WS_EX_TRANSPARENT)
+                        != WS_EX_LAYERED | WS_EX_TRANSPARENT
                     && (allow_topmost || ex & WS_EX_TOPMOST == 0)
                     && cloaked == 0
                     && !SHELL.contains(&class.as_str())
