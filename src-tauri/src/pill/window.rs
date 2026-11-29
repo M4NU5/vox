@@ -47,6 +47,9 @@ const WM_MOUSELEAVE: u32 = 0x02A3;
 const MORPH: f32 = 0.35;
 /// The orb opening into the pill takes longer, so it visibly opens.
 const MORPH_OPEN: f32 = 0.5;
+/// How far the starting orb's ring reaches past the orb: a 2 px line whose
+/// middle sits 4 px out.
+const RING: f32 = 5.0;
 /// Seconds to grow in on appearing and shrink out on leaving.
 const FADE: f32 = 0.2;
 /// Hover this long before a tooltip shows.
@@ -304,17 +307,21 @@ impl Pill {
         if stage == self.stage {
             return;
         }
-        // A press or hover on the orb counts only for the stage it was made
-        // in, since the orb does something else once it changes.
+        // A press on the orb counts only for the stage it was made in, since
+        // the orb does something else once it changes. A tooltip names the
+        // new stage after its usual delay.
         self.pressed_orb = false;
-        self.orb_hover = false;
+        self.hover_since = now;
         if stage.is_full() == self.stage.is_full() && stage != Stage::Hidden {
             // Same shape: only the content changes.
             self.stage = stage;
             return;
         }
-        // The buttons move or go, so a press held across it counts for nothing.
+        // The buttons and orb move or go, so a press or hover held across
+        // the change counts for nothing until the mouse moves.
         self.pressed = None;
+        self.hover = None;
+        self.orb_hover = false;
         let current = frame(self, now);
         self.from = current.look;
         self.duration = if stage.is_full() { MORPH_OPEN } else { MORPH };
@@ -368,8 +375,10 @@ fn frame(pill: &Pill, now: f32) -> Frame {
     let t = ((now - pill.since) / pill.duration).clamp(0.0, 1.0);
     let eased = smooth_step(t);
     let grow = ease_out_back(t);
-    let width = pill.from.width + (target.width - pill.from.width) * grow;
     let height = pill.from.height + (target.height - pill.from.height) * grow;
+    // The pill and orb are equally tall, so only the width overshoots. Never
+    // narrower than tall: a collapsing pill settles into a circle, not an egg.
+    let width = (pill.from.width + (target.width - pill.from.width) * grow).max(height);
     // Dip mid-morph, then grow into the new shape.
     let mut scale = 1.0 - 0.1 * (PI * t).sin();
     let appear = ((now - pill.shown_at) / FADE).clamp(0.0, 1.0);
@@ -587,10 +596,18 @@ fn draw(
         .inflate(grow);
         canvas.round(shadow, radius + grow, 0x0C00_0000);
     }
-    // The starting orb's ring breathes just outside it. It goes as soon as
-    // the orb starts to open, since the pill is narrower than the ring.
-    if pill.stage == Stage::Starting && frame.new > 0.0 {
-        view.ring(frame.new);
+    // The starting orb's ring breathes just outside it, only while the
+    // shape is the round orb: it would poke out of the wider, lower pill.
+    // Cancelling fades it with the orb.
+    let ring = if pill.stage == Stage::Starting {
+        frame.new
+    } else if pill.stage == Stage::Hidden && pill.previous == Stage::Starting {
+        frame.old
+    } else {
+        0.0
+    };
+    if ring > 0.0 && frame.width <= ORB + 0.5 {
+        view.ring(ring);
     }
     canvas.round(shape, radius, frame.look.fill);
     canvas.outline(shape, radius, 0xFF00_0000 | BORDER, hairline(s));
@@ -644,7 +661,7 @@ impl View<'_> {
         };
         self.canvas.arc(
             self.centre,
-            (ORB / 2.0 + 4.0) * scale * k,
+            (ORB / 2.0 + RING - 1.0) * scale * k,
             (0.0, 360.0),
             alpha(ACCENT, strength * opacity),
             2.0 * k,
@@ -823,14 +840,15 @@ impl View<'_> {
         };
         let gap = if key > 0.0 { 6.0 * s } else { 0.0 };
         let pad = 9.0 * s;
-        let w = pad + label + gap + key + pad;
-        let h = 24.0 * s;
+        // Whole pixels, so its hairline border stays sharp.
+        let w = (pad + label + gap + key + pad).round();
+        let h = (24.0 * s).round();
         let (x, _) = self.at(tip.x, 0.0);
         // Not `clamp`: a tooltip wider than the window would make it panic.
         let left = (x - w / 2.0).min(canvas_width - 4.0 * s - w).max(4.0 * s);
         let area = Rect {
-            x: left,
-            y: self.origin.1 - 8.0 * s - h,
+            x: left.round(),
+            y: (self.origin.1 - 8.0 * s - h).round(),
             w,
             h,
         };
@@ -1003,7 +1021,7 @@ fn on_orb(pill: &Pill, (x, y): (f32, f32)) -> bool {
     let (left, top, k) = pill.origin;
     let (cx, cy) = (left + WIDTH / 2.0 * k, top + ORB / 2.0 * k);
     let ring = if pill.stage == Stage::Starting {
-        5.0
+        RING
     } else {
         0.0
     };
@@ -1289,6 +1307,33 @@ mod tests {
     }
 
     #[test]
+    fn collapsing_stays_round() {
+        let now = 10.0;
+        for stage in [Stage::Starting, Stage::Failed, Stage::Hidden] {
+            let mut pill = settled(Stage::Playing, now);
+            pill.go(stage, now);
+            for step in 0..=40 {
+                let f = frame(&pill, now + step as f32 * 0.01);
+                assert!(f.width >= f.height, "{stage:?} {step}: {}", f.width);
+            }
+        }
+    }
+
+    #[test]
+    fn a_stage_change_resets_hover_until_the_mouse_moves() {
+        let now = 10.0;
+        let mut pill = settled(Stage::Playing, now);
+        pill.hover = Some(Button::Stop);
+        pill.go(Stage::Starting, now + 0.1);
+        assert_eq!(pill.hover, None);
+        // Orb to orb keeps the hover but waits the delay again.
+        pill.orb_hover = true;
+        pill.go(Stage::Failed, now + 1.0);
+        assert!(pill.orb_hover);
+        assert_eq!(pill.hover_since, now + 1.0);
+    }
+
+    #[test]
     fn closing_content_never_comes_back() {
         // Stop, then a new reading while the pill is still closing.
         let now = 10.0;
@@ -1314,7 +1359,7 @@ mod tests {
         let (left, top, k) = pill.origin;
         let ring = (
             left + WIDTH / 2.0 * k,
-            top + MIDDLE * k - (ORB / 2.0 + 4.0) * k,
+            top + MIDDLE * k - (ORB / 2.0 + RING - 1.0) * k,
         );
         assert!(on_orb(&pill, ring));
         pill.go(Stage::Failed, now);
@@ -1401,6 +1446,8 @@ mod tests {
         morphing.go(Stage::Playing, now);
         let mut early = settled(Stage::Starting, now);
         early.go(Stage::Playing, now);
+        let mut collapsing = settled(Stage::Playing, now);
+        collapsing.go(Stage::Starting, now);
         let mut leaving = settled(Stage::Playing, now);
         leaving.go(Stage::Hidden, now);
         leaving.leaving_at = Some(now + MORPH * 0.6);
@@ -1436,6 +1483,7 @@ mod tests {
             ("6-hover", hovered, now, Some(&tip)),
             ("7-failed", settled(Stage::Failed, now), now, Some(&open)),
             ("8-leaving", leaving, now + MORPH * 0.4, None),
+            ("8-collapsing", collapsing, now + MORPH * 0.65, None),
             ("9-still-playing", still(Stage::Playing), now, None),
             ("9-still-catching-up", still(Stage::CatchingUp), now, None),
             ("9-still-paused", still(Stage::Paused), now, None),
