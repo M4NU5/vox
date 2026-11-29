@@ -1042,6 +1042,7 @@ fn release(pill: &mut Pill, at: (f32, f32), now: f32) -> Option<Action> {
         pill.hover_since = now;
         Some(Action::Press(button))
     } else if on_the_orb {
+        // Its tooltip hides briefly.
         pill.hover_since = now;
         match pill.stage {
             Stage::Starting => Some(Action::Cancel),
@@ -1110,7 +1111,12 @@ fn mouse(window: HWND, message: u32, lparam: LPARAM) {
             pill.pressed = None;
             pill.pressed_orb = false;
         }
-        WM_LBUTTONDOWN => press(pill, at, now),
+        WM_LBUTTONDOWN => {
+            // A click can come with no move before it, as after the window moves.
+            pill.pointer = Some(at);
+            rehover(pill, now);
+            press(pill, at, now);
+        }
         WM_LBUTTONUP => action = release(pill, at, now),
         _ => {}
     }
@@ -1306,7 +1312,7 @@ mod tests {
         // A press and release on the settled orb cancels.
         press(&mut pill, back, now + 1.0);
         assert_eq!(release(&mut pill, back, now + 1.1), Some(Action::Cancel));
-        // Its tooltip hides while the stop runs.
+        // Its tooltip hides briefly.
         assert_eq!(pill.hover_since, now + 1.1);
         // A press on the starting orb doesn't open Vox if it fails meanwhile.
         press(&mut pill, back, now + 1.2);
@@ -1419,9 +1425,11 @@ mod tests {
         render(&mut pill, now, None);
         let (left, top, k) = pill.origin;
         pill.pointer = Some((left + WIDTH / 2.0 * k, top + MIDDLE * k));
+        rehover(&mut pill, now);
+        assert_eq!(pill.hover, Some(Button::Back));
         pill.go(Stage::Starting, now);
         rehover(&mut pill, now + MORPH / 2.0);
-        assert_eq!(pill.orb_hover, None);
+        assert_eq!((pill.hover, pill.orb_hover), (None, None));
         let settled_at = now + MORPH + 0.01;
         rehover(&mut pill, settled_at);
         assert_eq!(pill.orb_hover, Some(Stage::Starting));
@@ -1433,6 +1441,9 @@ mod tests {
         let mut pill = settled(Stage::Playing, 10.0);
         pill.pointer = Some((50.0, 50.0));
         follow_lift(&mut pill, 0.0);
+        assert!(pill.pointer.is_some());
+        // Less than half a pixel: the window doesn't move.
+        follow_lift(&mut pill, 1.0);
         assert!(pill.pointer.is_some());
         follow_lift(&mut pill, 60.0);
         assert_eq!(pill.pointer, None);
