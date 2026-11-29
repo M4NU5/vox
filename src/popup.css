@@ -1,6 +1,10 @@
 /* The tray popup. Colours and shared controls come from styles.css; the
    window itself is opaque, and Windows draws its corners and shadow. */
-html, body.popup { height: auto; overflow: hidden; }
+/* It scrolls only when the screen is too short for it, without a bar that
+   would narrow the page and change its height again. */
+html { overflow-y: auto; scrollbar-width: none; }
+html::-webkit-scrollbar { display: none; }
+body.popup { height: auto; }
 body.popup { background: var(--pop); user-select: none; cursor: default; }
 .pop { padding: 16px; }
 

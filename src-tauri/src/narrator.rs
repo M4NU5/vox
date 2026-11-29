@@ -92,9 +92,8 @@ impl Narrator {
         let generation = self.halt();
         self.slot().set_opening(generation, true);
 
-        let opened = open();
-        self.slot().set_opening(generation, false);
-        let mut engine = match opened {
+        // Installing the reading ends the opening, as does a stop.
+        let mut engine = match open().inspect_err(|_| self.slot().set_opening(generation, false)) {
             Ok(engine) => engine,
             // A stop or newer read since makes this failure old news.
             Err(e) if !self.slot().is_current(generation) => {

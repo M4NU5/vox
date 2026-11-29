@@ -10,7 +10,7 @@
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use tauri::{AppHandle, LogicalSize, Manager, PhysicalPosition, Rect, WebviewWindow};
+use tauri::{AppHandle, LogicalSize, Manager, PhysicalPosition, PhysicalSize, Rect, WebviewWindow};
 
 pub const LABEL: &str = "popup";
 
@@ -245,9 +245,8 @@ fn fit(app: &AppHandle) {
     let (Some(w), Some(icon)) = (window(app), icon) else {
         return;
     };
-    let size = LogicalSize::new(WIDTH, height);
-    let Some(pos) = position(app, icon, size) else {
-        let _ = w.set_size(size);
+    let Some((pos, size)) = layout(app, icon, height) else {
+        let _ = w.set_size(LogicalSize::new(WIDTH, height));
         return;
     };
     // Moving to a monitor with another scale can resize the window, so
@@ -257,8 +256,13 @@ fn fit(app: &AppHandle) {
     let _ = w.set_position(pos);
 }
 
-/// Where a popup of `size` goes for `icon`, in physical pixels.
-fn position(app: &AppHandle, icon: Rect, size: LogicalSize<f64>) -> Option<PhysicalPosition<i32>> {
+/// Where the popup goes for `icon` and how big it is, in physical pixels,
+/// for a page `height` logical pixels tall.
+fn layout(
+    app: &AppHandle,
+    icon: Rect,
+    height: f64,
+) -> Option<(PhysicalPosition<i32>, PhysicalSize<u32>)> {
     // The tray reports physical pixels on Windows; the scale only matters elsewhere.
     let probe = icon.position.to_physical::<f64>(1.0);
     let monitor = app
@@ -270,24 +274,32 @@ fn position(app: &AppHandle, icon: Rect, size: LogicalSize<f64>) -> Option<Physi
     let pos = icon.position.to_physical::<i32>(scale);
     let isize = icon.size.to_physical::<i32>(scale);
     let work = monitor.work_area();
-    let (x, y) = place(
-        Area {
-            x: pos.x,
-            y: pos.y,
-            w: isize.width,
-            h: isize.height,
-        },
-        Area {
-            x: work.position.x,
-            y: work.position.y,
-            w: work.size.width as i32,
-            h: work.size.height as i32,
-        },
-        (size.width * scale).round() as i32,
-        (size.height * scale).round() as i32,
-        (GAP * scale).round() as i32,
-    );
-    Some(PhysicalPosition::new(x, y))
+    let work = Area {
+        x: work.position.x,
+        y: work.position.y,
+        w: work.size.width as i32,
+        h: work.size.height as i32,
+    };
+    let gap = (GAP * scale).round() as i32;
+    let w = (WIDTH * scale).round() as i32;
+    let h = fit_height((height * scale).round() as i32, work, gap);
+    let icon = Area {
+        x: pos.x,
+        y: pos.y,
+        w: isize.width,
+        h: isize.height,
+    };
+    let (x, y) = place(icon, work, w, h, gap);
+    Some((
+        PhysicalPosition::new(x, y),
+        PhysicalSize::new(w as u32, h as u32),
+    ))
+}
+
+/// The window's height for a page `content` tall: all of it, unless that is
+/// taller than the work area allows. The page then scrolls.
+pub fn fit_height(content: i32, work: Area, gap: i32) -> i32 {
+    content.min(work.h - 2 * gap).max(1)
 }
 
 #[cfg(test)]
@@ -376,6 +388,22 @@ mod tests {
         };
         let (x, y) = place(icon(-300, 1404), work, W, H, GAP);
         assert_eq!((x, y), (-288 - W / 2, 1392 - GAP - H));
+    }
+
+    #[test]
+    fn a_page_taller_than_the_screen_is_cut_to_fit_and_scrolls() {
+        // 1366 × 768 at 200%: 683 physical pixels of work area under a 40 px taskbar.
+        let work = Area {
+            x: 0,
+            y: 0,
+            w: 1366,
+            h: 728,
+        };
+        let h = fit_height(912, work, 24);
+        assert_eq!(h, 728 - 48);
+        let (_, y) = place(icon(1300, 738), work, 680, h, 24);
+        assert_eq!((y, y + h), (24, 728 - 24));
+        assert_eq!(fit_height(400, work, 24), 400);
     }
 
     #[test]

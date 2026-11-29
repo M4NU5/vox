@@ -96,7 +96,9 @@ async function renderVoice() {
   // Refilling a select the user is in would close it, so only on a new provider.
   if (filledFor !== p) {
     fillOptions(sel, await voiceGroups(p));
-    filledFor = sel.options.length ? p : null;
+    // Ask again next time if the list didn't come ("System default" is always there).
+    const got = { piper: piperVoices, local: localVoices }[p];
+    filledFor = !got || got.length ? p : null;
   }
   keepSelected(sel, settings[field]);
   if (p === "local" && !settings[field]) sel.value = "";

@@ -127,7 +127,8 @@ pub fn has_api_key(provider: Provider) -> Result<bool, String> {
     Ok(provider.has_key())
 }
 
-#[tauri::command]
+/// Async, so the PowerShell it may start doesn't hold up the main thread.
+#[tauri::command(async)]
 pub fn list_local_voices() -> Vec<String> {
     tts::local::list_voices()
 }
