@@ -143,10 +143,12 @@ pub fn bar_height(stage: Stage, level: f32, now: f32, i: usize, motion: bool) ->
     let i = i as f32;
     match stage {
         // Inlay's meter: the loudness, with each bar wobbling on its own.
+        // Silence between sentences keeps a low wobble, so it never looks
+        // like the paused dots.
         Stage::Playing if motion => {
             let display = 0.14 + 0.86 * level;
             let wobble = 0.45 + 0.55 * (now * 7.0 + i * 1.7).sin().abs();
-            (BAR_MAX * display * wobble).max(4.0)
+            (BAR_MAX * display * wobble).max(4.0 + 4.0 * wobble)
         }
         // Still, tall and short in turn.
         Stage::Playing => BAR_MAX * if i % 2.0 == 0.0 { 0.7 } else { 0.3 },
@@ -308,9 +310,13 @@ mod tests {
                 assert!((4.0..=10.0).contains(&waiting), "{waiting}");
             }
         }
-        // Silence between sentences drops the moving meter to dots.
-        for i in 0..BARS {
-            assert_eq!(bar_height(Stage::Playing, 0.0, 3.3, i, true), 4.0);
+        // Silence between sentences keeps the moving meter above the dots.
+        for step in 0..200 {
+            let now = step as f32 * 0.013;
+            for i in 0..BARS {
+                let silent = bar_height(Stage::Playing, 0.0, now, i, true);
+                assert!((5.5..=8.0).contains(&silent), "{now}: {silent}");
+            }
         }
     }
 

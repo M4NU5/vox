@@ -255,6 +255,8 @@ struct Pill {
     orb_hover: bool,
     hover_since: f32,
     pressed: Option<Button>,
+    /// The mouse went down on the settled orb.
+    pressed_orb: bool,
     tracking: bool,
     /// Windows' animation effects are on, so the bars and ring may move.
     motion: bool,
@@ -285,6 +287,7 @@ impl Pill {
             orb_hover: false,
             hover_since: now,
             pressed: None,
+            pressed_orb: false,
             tracking: false,
             motion: animations_on(),
             anchor,
@@ -299,6 +302,8 @@ impl Pill {
         if stage == self.stage {
             return;
         }
+        // A press on the orb counts only for the stage it was made in.
+        self.pressed_orb = false;
         if stage.is_full() == self.stage.is_full() && stage != Stage::Hidden {
             // Same shape: only the content changes.
             self.stage = stage;
@@ -377,10 +382,16 @@ fn frame(pill: &Pill, now: f32) -> Frame {
             height,
             fill: mix(pill.from.fill, target.fill, eased),
         },
+        // Closing, the content goes sooner, before the orb cuts it in half.
         old: if t >= 1.0 {
             0.0
         } else {
-            1.0 - (t / 0.45).min(1.0)
+            let fade = if pill.stage == Stage::Hidden {
+                0.2
+            } else {
+                0.45
+            };
+            1.0 - (t / fade).min(1.0)
         },
         new: ((t - 0.35) / 0.55).clamp(0.0, 1.0),
         alpha,
@@ -548,6 +559,15 @@ fn draw(
     };
     let centre = (shape.x + w / 2.0, shape.y + h / 2.0);
     let radius = h / 2.0;
+    // Content lays out on the full pill's grid, from the shape's top.
+    let origin = ((centre.0 - WIDTH / 2.0 * k).round(), shape.y, k);
+    let view = View {
+        canvas: &canvas,
+        origin,
+        centre,
+        pill,
+        now,
+    };
 
     // A soft shadow under a solid fill and a hairline.
     for step in 1..=7 {
@@ -559,24 +579,16 @@ fn draw(
         .inflate(grow);
         canvas.round(shadow, radius + grow, 0x0C00_0000);
     }
-    canvas.round(shape, radius, frame.look.fill);
-    canvas.outline(shape, radius, 0xFF00_0000 | BORDER, s.round().max(1.0));
-
-    // Content lays out on the full pill's grid, from the shape's top.
-    let origin = (centre.0 - WIDTH / 2.0 * k, shape.y, k);
-    let view = View {
-        canvas: &canvas,
-        origin,
-        centre,
-        pill,
-        now,
-    };
-    // The starting orb's ring breathes outside it.
+    // The starting orb's ring breathes just outside it. The fill covers
+    // what overlaps as the orb opens into the pill.
     for (stage, opacity) in [(pill.previous, frame.old), (pill.stage, frame.new)] {
         if stage == Stage::Starting && opacity > 0.0 {
             view.ring(opacity);
         }
     }
+    canvas.round(shape, radius, frame.look.fill);
+    canvas.outline(shape, radius, 0xFF00_0000 | BORDER, hairline(s));
+
     canvas.clip_round(shape, radius);
     if frame.old > 0.0 {
         view.content(pill.previous, frame.old);
@@ -588,6 +600,11 @@ fn draw(
         view.tip(tip, width as f32, s);
     }
     origin
+}
+
+/// A 1 logical px line in whole device pixels: 1 px up to 199 %, as browsers draw it.
+fn hairline(scale: f32) -> f32 {
+    scale.floor().max(1.0)
 }
 
 /// Draws a stage's content.
@@ -611,10 +628,11 @@ impl View<'_> {
     /// The starting orb's ring, 5 px outside it, breathing in and out.
     fn ring(&self, opacity: f32) {
         let k = self.origin.2;
+        // Still, it rests fully in, as the design's ring does with no animation.
         let breathe = if self.pill.motion {
             0.5 - 0.5 * (TAU * self.now / 1.6).cos()
         } else {
-            0.5
+            1.0
         };
         let scale = 0.92 + 0.08 * breathe;
         self.canvas.arc(
@@ -637,7 +655,6 @@ impl View<'_> {
             // Vox's mark: four rounded bars.
             Stage::Starting => {
                 let (x, y) = self.centre;
-                let u = k;
                 for (left, top, tall) in [
                     (1.5, 6.0, 4.0),
                     (5.1, 3.0, 10.0),
@@ -645,12 +662,12 @@ impl View<'_> {
                     (12.3, 5.0, 6.0),
                 ] {
                     let bar = Rect {
-                        x: x + (left - 8.0) * u,
-                        y: y + (top - 8.0) * u,
-                        w: 2.2 * u,
-                        h: tall * u,
+                        x: x + (left - 8.0) * k,
+                        y: y + (top - 8.0) * k,
+                        w: 2.2 * k,
+                        h: tall * k,
                     };
-                    canvas.round(bar, 1.1 * u, alpha(INK, opacity));
+                    canvas.round(bar, 1.1 * k, alpha(INK, opacity));
                 }
             }
             Stage::Failed => {
@@ -714,26 +731,25 @@ impl View<'_> {
                 canvas.circle(centre, BUTTON / 2.0 * k, alpha(HOVER, opacity));
             }
             let pressed = hovered && self.pill.pressed == Some(button);
-            let size = if pressed { 0.88 } else { 1.0 };
+            let shrink = if pressed { 0.88 } else { 1.0 };
             self.icon(
                 button,
                 stage == Stage::Paused,
                 centre,
-                size * k,
+                shrink * k,
                 alpha(INK, opacity),
             );
         }
+        // A hairline on whole pixels, like the border.
         let (x, top) = self.at(SEPARATOR_X, MIDDLE - 8.0);
-        canvas.round(
-            Rect {
-                x: x - 0.5 * k,
-                y: top,
-                w: k,
-                h: 16.0 * k,
-            },
-            0.5 * k,
-            alpha(BORDER, opacity),
-        );
+        let line = hairline(k);
+        let separator = Rect {
+            x: (x - line / 2.0).round(),
+            y: top,
+            w: line,
+            h: 16.0 * k,
+        };
+        canvas.round(separator, line / 2.0, alpha(BORDER, opacity));
     }
 
     /// A button's icon, drawn on the design's 16-unit grid, `u` pixels a unit.
@@ -975,11 +991,42 @@ fn hit(pill: &Pill, (x, y): (f32, f32), now: f32) -> Option<Button> {
     button_at((x - left) / k, (y - top) / k)
 }
 
-/// Whether a window point is on the orb.
+/// Whether a window point is on the orb, or the starting orb's ring.
 fn on_orb(pill: &Pill, (x, y): (f32, f32)) -> bool {
     let (left, top, k) = pill.origin;
     let (cx, cy) = (left + WIDTH / 2.0 * k, top + ORB / 2.0 * k);
-    (x - cx).hypot(y - cy) <= ORB / 2.0 * k
+    let ring = if pill.stage == Stage::Starting {
+        5.0
+    } else {
+        0.0
+    };
+    (x - cx).hypot(y - cy) <= (ORB / 2.0 + ring) * k
+}
+
+/// The mouse went down at a window point.
+fn press(pill: &mut Pill, at: (f32, f32), now: f32) {
+    pill.pressed = hit(pill, at, now);
+    pill.pressed_orb = pill.orb_tip(now) && on_orb(pill, at);
+}
+
+/// The mouse came up at a window point: what that click asks for, if it
+/// began and ended on the same button, or on the settled orb.
+fn release(pill: &mut Pill, at: (f32, f32), now: f32) -> Option<Action> {
+    let over = hit(pill, at, now);
+    let on_the_orb = std::mem::take(&mut pill.pressed_orb) && pill.orb_tip(now) && on_orb(pill, at);
+    if let Some(button) = pill.pressed.take().filter(|&b| Some(b) == over) {
+        // The tooltip names the old state until the mouse moves again.
+        pill.hover_since = now;
+        Some(Action::Press(button))
+    } else if on_the_orb {
+        match pill.stage {
+            Stage::Starting => Some(Action::Cancel),
+            Stage::Failed => Some(Action::ShowDetails),
+            _ => None,
+        }
+    } else {
+        None
+    }
 }
 
 fn mouse(window: HWND, message: u32, lparam: LPARAM) {
@@ -1012,22 +1059,10 @@ fn mouse(window: HWND, message: u32, lparam: LPARAM) {
             pill.hover = None;
             pill.orb_hover = false;
             pill.pressed = None;
+            pill.pressed_orb = false;
         }
-        WM_LBUTTONDOWN => pill.pressed = hit(pill, at, now),
-        WM_LBUTTONUP => {
-            let over = hit(pill, at, now);
-            if let Some(button) = pill.pressed.take().filter(|&b| Some(b) == over) {
-                action = Some(Action::Press(button));
-                // The tooltip names the old state until the mouse moves again.
-                pill.hover_since = now;
-            } else if pill.leaving_at.is_none() && on_orb(pill, at) {
-                action = match pill.stage {
-                    Stage::Starting => Some(Action::Cancel),
-                    Stage::Failed => Some(Action::ShowDetails),
-                    _ => None,
-                };
-            }
-        }
+        WM_LBUTTONDOWN => press(pill, at, now),
+        WM_LBUTTONUP => action = release(pill, at, now),
         _ => {}
     }
     drop(guard);
@@ -1053,6 +1088,9 @@ unsafe extern "system" fn window_proc(
         }
         WM_MOUSEACTIVATE => MA_NOACTIVATE as LRESULT,
         WM_SETTINGCHANGE => {
+            if let Some(pill) = lock(&PILL_STATE).as_mut() {
+                pill.motion = animations_on();
+            }
             if let Some(hooks) = HOOKS.get() {
                 (hooks.settings_changed)();
             }
@@ -1151,8 +1189,10 @@ mod tests {
         let canvas = Canvas::over_pixels(pixels.as_mut_ptr(), 1, 1);
         // Segoe UI's digits share one width, so "00:00" is as wide as any m:ss
         // up to 99:59.
-        let width = canvas.text_width("00:00", 12.0, false);
-        assert!(width <= TIME_WIDTH, "{width}");
+        for scale in [1.0, 1.25, 1.5, 1.75, 2.0] {
+            let width = canvas.text_width("00:00", 12.0 * scale, false);
+            assert!(width <= TIME_WIDTH * scale, "{scale}: {width}");
+        }
         assert_eq!(
             canvas.text_width("10:00", 12.0, false),
             canvas.text_width("88:88", 12.0, false)
@@ -1198,6 +1238,61 @@ mod tests {
         assert_eq!(tip(&failed, now + TIP_DELAY / 2.0), None);
         starting.go(Stage::Playing, later);
         assert_eq!(tip(&starting, later + 2.0), None);
+    }
+
+    #[test]
+    fn a_button_click_never_lands_on_the_orb() {
+        let now = 10.0;
+        let mut pill = settled(Stage::Playing, now);
+        render(&mut pill, now, None);
+        let (left, top, k) = pill.origin;
+        let back = (left + Button::Back.x() * k, top + MIDDLE * k);
+        // A new reading collapses the pill into the starting orb. The orb
+        // now covers Back, but a click there mid-collapse does nothing.
+        press(&mut pill, back, now);
+        pill.go(Stage::Starting, now + 0.05);
+        assert_eq!(release(&mut pill, back, now + 0.1), None);
+        // Pressed during the collapse, released once the orb settles: nothing.
+        press(&mut pill, back, now + 0.1);
+        assert_eq!(release(&mut pill, back, now + 1.0), None);
+        // A press and release on the settled orb cancels.
+        press(&mut pill, back, now + 1.0);
+        assert_eq!(release(&mut pill, back, now + 1.1), Some(Action::Cancel));
+        // A press on the starting orb doesn't open Vox if it fails meanwhile.
+        press(&mut pill, back, now + 1.2);
+        pill.go(Stage::Failed, now + 1.3);
+        assert_eq!(release(&mut pill, back, now + 1.4), None);
+        press(&mut pill, back, now + 1.5);
+        assert_eq!(
+            release(&mut pill, back, now + 1.6),
+            Some(Action::ShowDetails)
+        );
+        // A drag from elsewhere released on the orb does nothing.
+        pill.pressed_orb = false;
+        assert_eq!(release(&mut pill, back, now + 1.7), None);
+    }
+
+    #[test]
+    fn the_breathing_ring_counts_as_the_orb() {
+        let now = 10.0;
+        let mut pill = settled(Stage::Starting, now);
+        render(&mut pill, now, None);
+        let (left, top, k) = pill.origin;
+        let ring = (
+            left + WIDTH / 2.0 * k,
+            top + MIDDLE * k - (ORB / 2.0 + 4.0) * k,
+        );
+        assert!(on_orb(&pill, ring));
+        pill.go(Stage::Failed, now);
+        assert!(!on_orb(&pill, ring));
+    }
+
+    #[test]
+    fn hairlines_stay_one_pixel_until_double_scale() {
+        assert_eq!(hairline(1.0), 1.0);
+        assert_eq!(hairline(1.25), 1.0);
+        assert_eq!(hairline(1.5), 1.0);
+        assert_eq!(hairline(2.0), 2.0);
     }
 
     #[test]
@@ -1282,7 +1377,15 @@ mod tests {
             pill.motion = false;
             pill
         };
+        let at_scale = |scale| {
+            let mut pill = settled(Stage::Playing, now);
+            pill.scale = scale;
+            pill
+        };
         let shots: Vec<(&str, Pill, f32, Option<&Tip>)> = vec![
+            ("0-playing-100", at_scale(1.0), now, None),
+            ("0-playing-125", at_scale(1.25), now, None),
+            ("0-playing-150", at_scale(1.5), now, None),
             (
                 "1-starting",
                 settled(Stage::Starting, now),
