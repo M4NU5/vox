@@ -127,10 +127,13 @@ pub fn has_api_key(provider: Provider) -> Result<bool, String> {
     Ok(provider.has_key())
 }
 
-/// Async, so the PowerShell it may start doesn't hold up the main thread.
-#[tauri::command(async)]
-pub fn list_local_voices() -> Vec<String> {
-    tts::local::list_voices()
+/// On a blocking thread, so the PowerShell it may start holds up neither
+/// the main thread nor the async runtime.
+#[tauri::command]
+pub async fn list_local_voices() -> Vec<String> {
+    tauri::async_runtime::spawn_blocking(tts::local::list_voices)
+        .await
+        .unwrap_or_default()
 }
 
 #[derive(Serialize)]

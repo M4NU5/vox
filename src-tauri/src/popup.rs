@@ -169,8 +169,8 @@ pub fn hide(app: &AppHandle) -> bool {
 fn focus_previous_app(popup: *mut core::ffi::c_void) {
     use windows_sys::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetClassNameW, GetTopWindow, GetWindow, GetWindowLongW, IsIconic, IsWindowVisible,
-        SetForegroundWindow, GWL_EXSTYLE, GW_HWNDNEXT, GW_OWNER, WS_EX_NOACTIVATE,
+        GetClassNameW, GetLastActivePopup, GetTopWindow, GetWindow, GetWindowLongW, IsIconic,
+        IsWindowVisible, SetForegroundWindow, GWL_EXSTYLE, GW_HWNDNEXT, GW_OWNER, WS_EX_NOACTIVATE,
         WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
     };
     // The taskbar, its tray overflow and the desktop.
@@ -208,7 +208,8 @@ fn focus_previous_app(popup: *mut core::ffi::c_void) {
                     && cloaked == 0
                     && !SHELL.contains(&class.as_str())
                 {
-                    SetForegroundWindow(h);
+                    // As Alt+Tab does: a dialog it has open, if any, else the window.
+                    SetForegroundWindow(GetLastActivePopup(h));
                     return;
                 }
                 h = GetWindow(h, GW_HWNDNEXT);
