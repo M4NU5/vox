@@ -467,13 +467,7 @@ fn update() {
         pill.level = smooth(pill.level, snapshot.level);
         pill.clock = super::clock(snapshot.position);
     }
-    let was = pill.lift.round();
-    pill.lift += (inlay_lift(pill) - pill.lift) * 0.25;
-    if pill.lift.round() != was {
-        // The window moved under the pointer, so where it was means nothing
-        // until the mouse moves again.
-        pill.pointer = None;
-    }
+    follow_lift(pill, inlay_lift(pill));
     rehover(pill, now);
     let tip = tooltip(pill, hooks, now);
     let frame = frame(pill, now);
@@ -1059,6 +1053,17 @@ fn release(pill: &mut Pill, at: (f32, f32), now: f32) -> Option<Action> {
     }
 }
 
+/// Eases the pill up towards `target` to clear Inlay's.
+fn follow_lift(pill: &mut Pill, target: f32) {
+    let was = pill.lift.round();
+    pill.lift += (target - pill.lift) * 0.25;
+    if pill.lift.round() != was {
+        // The window moved under the pointer, so where it was means nothing
+        // until Windows reports it again.
+        pill.pointer = None;
+    }
+}
+
 /// What the pointer is over, from where it last was. It runs on every move
 /// and every frame, so hover follows stage changes and morphs while the mouse
 /// is still. A tooltip waits its delay again only when what's under the
@@ -1301,6 +1306,8 @@ mod tests {
         // A press and release on the settled orb cancels.
         press(&mut pill, back, now + 1.0);
         assert_eq!(release(&mut pill, back, now + 1.1), Some(Action::Cancel));
+        // Its tooltip hides while the stop runs.
+        assert_eq!(pill.hover_since, now + 1.1);
         // A press on the starting orb doesn't open Vox if it fails meanwhile.
         press(&mut pill, back, now + 1.2);
         pill.go(Stage::Failed, now + 1.3);
@@ -1388,6 +1395,47 @@ mod tests {
         pill.pointer = None;
         rehover(&mut pill, now);
         assert_eq!((pill.hover, pill.orb_hover), (None, None));
+    }
+
+    #[test]
+    fn the_orb_names_itself_only_once_it_has_grown_in() {
+        let now = 10.0;
+        for stage in [Stage::Starting, Stage::Failed] {
+            let mut pill = settled(stage, now);
+            render(&mut pill, now, None);
+            let (left, top, k) = pill.origin;
+            pill.pointer = Some((left + WIDTH / 2.0 * k, top + MIDDLE * k));
+            // It pops up under a parked pointer.
+            pill.shown_at = now;
+            rehover(&mut pill, now + FADE / 2.0);
+            assert_eq!(pill.orb_hover, None, "{stage:?}");
+            let grown = now + FADE + 0.01;
+            rehover(&mut pill, grown);
+            assert_eq!(pill.orb_hover, Some(stage));
+            assert_eq!(pill.hover_since, grown);
+        }
+        // Or a new reading collapses the pill into the orb under it.
+        let mut pill = settled(Stage::Playing, now);
+        render(&mut pill, now, None);
+        let (left, top, k) = pill.origin;
+        pill.pointer = Some((left + WIDTH / 2.0 * k, top + MIDDLE * k));
+        pill.go(Stage::Starting, now);
+        rehover(&mut pill, now + MORPH / 2.0);
+        assert_eq!(pill.orb_hover, None);
+        let settled_at = now + MORPH + 0.01;
+        rehover(&mut pill, settled_at);
+        assert_eq!(pill.orb_hover, Some(Stage::Starting));
+        assert_eq!(pill.hover_since, settled_at);
+    }
+
+    #[test]
+    fn moving_to_clear_inlay_forgets_the_pointer() {
+        let mut pill = settled(Stage::Playing, 10.0);
+        pill.pointer = Some((50.0, 50.0));
+        follow_lift(&mut pill, 0.0);
+        assert!(pill.pointer.is_some());
+        follow_lift(&mut pill, 60.0);
+        assert_eq!(pill.pointer, None);
     }
 
     #[test]
