@@ -124,10 +124,19 @@ impl Reading {
                         }
                     );
                 }
-                Err(_) if stale() => continue,
                 Err(e) => {
-                    self.failed.store(true, Ordering::SeqCst);
-                    self.shared.with(|t| t.complete());
+                    // Under the timeline lock, so a speed change can't undo it.
+                    let failed = self.shared.with(|t| {
+                        let failed = !stale();
+                        if failed {
+                            self.failed.store(true, Ordering::SeqCst);
+                            t.complete();
+                        }
+                        failed
+                    });
+                    if !failed {
+                        continue;
+                    }
                     // Stopped before the audio made so far ran out: whoever
                     // stopped it has moved on, so the failure is old news.
                     if !self.wait_until_finished() {
@@ -228,14 +237,16 @@ impl Reading {
     /// made ahead of it is dropped and made again. Does nothing once
     /// synthesis has failed, as nothing would replace what is dropped.
     pub fn set_speed(&self, speed: f32) {
-        if self.failed.load(Ordering::SeqCst) {
-            return;
-        }
         *self.speed.lock().unwrap_or_else(|e| e.into_inner()) = Some(speed);
         let dropped = self.shared.with(|t| {
+            // Checked under the timeline lock, which the worker holds to fail.
+            if self.failed.load(Ordering::SeqCst) {
+                return None;
+            }
             self.respeeds.fetch_add(1, Ordering::SeqCst);
-            t.drop_ahead()
+            Some(t.drop_ahead())
         });
+        let Some(dropped) = dropped else { return };
         log::info!(
             "reading {}: speed {speed}, {dropped} chunks to make again",
             self.id
@@ -566,13 +577,12 @@ mod tests {
         let (rx, done) = done_channel();
         let r = Reading::start(chunks(2), synth, None, done);
         assert!(eventually(|| r.shared.with(|t| t.is_complete())));
+        let mut src = TimelineSource::new(r.shared.clone());
+        src.by_ref().take(50).for_each(drop);
         r.set_speed(2.0);
         assert!(eventually(|| calls.lock().unwrap().len() == 3));
         assert_eq!(calls.lock().unwrap()[2], ("chunk 1".to_string(), 2.0));
-        let played = TimelineSource::new(r.shared.clone())
-            .filter(|&s| s != 0)
-            .count();
-        assert_eq!(played, 200);
+        assert_eq!(src.filter(|&s| s != 0).count(), 150);
         assert_eq!(rx.recv_timeout(WAIT), Ok(Outcome::Finished));
     }
 
@@ -598,6 +608,24 @@ mod tests {
         assert_eq!(rx.recv_timeout(WAIT), Ok(Outcome::Finished));
         let calls = calls.lock().unwrap();
         assert_eq!(calls[1], ("chunk 0".to_string(), Some(1.4)));
+    }
+
+    #[test]
+    fn a_new_speed_while_paused_before_any_sound_remakes_the_first_chunk() {
+        let (calls, synth) = speed_synth(100);
+        let (rx, done) = done_channel();
+        let r = Reading::start(chunks(2), synth, None, done);
+        assert_eq!(r.toggle_pause(), State::Paused);
+        assert!(eventually(|| calls.lock().unwrap().len() == 2));
+        r.set_speed(1.8);
+        assert!(eventually(|| calls.lock().unwrap().len() == 4));
+        assert_eq!(calls.lock().unwrap()[2], ("chunk 0".to_string(), 1.8));
+        r.toggle_pause();
+        let played = TimelineSource::new(r.shared.clone())
+            .filter(|&s| s != 0)
+            .count();
+        assert_eq!(played, 200);
+        assert_eq!(rx.recv_timeout(WAIT), Ok(Outcome::Finished));
     }
 
     fn idle_reading() -> Arc<Reading> {

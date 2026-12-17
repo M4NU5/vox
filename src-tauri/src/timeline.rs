@@ -116,13 +116,17 @@ impl Timeline {
         self.complete
     }
 
-    /// Drop every chunk after the one under the cursor, to be made again.
+    /// Drop every chunk not yet heard, to be made again: all after the one
+    /// under the cursor, and that one too if none of it has played.
     /// Returns how many were dropped.
     pub fn drop_ahead(&mut self) -> usize {
-        let keep = (self.chunk + 1).min(self.chunks.len());
+        let heard = usize::from(self.offset > 0);
+        let keep = (self.chunk + heard).min(self.chunks.len());
         let dropped = self.chunks.len() - keep;
-        self.chunks.truncate(keep);
-        self.complete = false;
+        if dropped > 0 {
+            self.chunks.truncate(keep);
+            self.complete = false;
+        }
         dropped
     }
 
