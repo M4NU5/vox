@@ -4,7 +4,8 @@ use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::time::Duration;
 
-use rodio::{OutputStream, OutputStreamHandle, Sink};
+use rodio::cpal::traits::{DeviceTrait, HostTrait};
+use rodio::{cpal, OutputStream, OutputStreamHandle, Sink};
 
 use crate::narrator::{Output, Started};
 use crate::timeline::{Shared, TimelineSource};
@@ -30,11 +31,11 @@ impl Player {
 
         // Dedicated audio thread: the rodio OutputStream is not Send, so it must
         // live entirely on one thread. Commands arrive over the channel. The
-        // device is opened up front, and again on a later play if there was
-        // none, so a device that turns up after launch is used. It doesn't
-        // follow a change of default device once open.
+        // default device is opened up front, and each play checks it again:
+        // if Windows' default has changed, or there was none, it reopens, so a
+        // read always goes to the current default.
         std::thread::spawn(move || {
-            let mut output = open_output();
+            let mut output = open_output(default_device());
             let mut current: Option<Sink> = None;
             while let Ok(cmd) = rx.recv() {
                 match cmd {
@@ -42,15 +43,17 @@ impl Player {
                         if let Some(s) = current.take() {
                             s.stop();
                         }
-                        if output.is_none() {
-                            output = open_output();
+                        let device = default_device();
+                        let open_name = output.as_ref().map(|o| o.name.as_str());
+                        if needs_reopen(open_name, device.as_ref().map(|(_, n)| n.as_str())) {
+                            // Drop the old stream before opening the new one.
+                            drop(output.take());
+                            output = open_output(device);
                         }
                         let sink = output
                             .as_ref()
                             .ok_or_else(|| "no audio device".to_string())
-                            .and_then(|(_, handle)| {
-                                Sink::try_new(handle).map_err(|e| e.to_string())
-                            });
+                            .and_then(|o| Sink::try_new(&o.handle).map_err(|e| e.to_string()));
                         let result = match sink {
                             Ok(sink) => {
                                 sink.append(TimelineSource::new(shared));
@@ -85,10 +88,49 @@ impl Player {
     }
 }
 
-fn open_output() -> Option<(OutputStream, OutputStreamHandle)> {
-    OutputStream::try_default()
-        .map_err(|e| log::error!("audio output unavailable: {e}"))
-        .ok()
+/// An open output stream and the name of the device it plays to.
+struct Opened {
+    _stream: OutputStream,
+    handle: OutputStreamHandle,
+    name: String,
+}
+
+/// The system's current default output device and its name.
+fn default_device() -> Option<(cpal::Device, String)> {
+    let device = cpal::default_host().default_output_device()?;
+    let name = device.name().unwrap_or_default();
+    Some((device, name))
+}
+
+/// Whether to reopen the output before a play. A failed lookup of the
+/// default keeps whatever is open rather than dropping working audio.
+fn needs_reopen(open: Option<&str>, default: Option<&str>) -> bool {
+    match (open, default) {
+        (None, _) => true,
+        (Some(open), Some(default)) => open != default,
+        (Some(_), None) => false,
+    }
+}
+
+fn open_output(device: Option<(cpal::Device, String)>) -> Option<Opened> {
+    let Some((device, name)) = device else {
+        log::error!("audio output unavailable: no default output device");
+        return None;
+    };
+    match OutputStream::try_from_device(&device) {
+        Ok((stream, handle)) => {
+            log::info!("audio output: {name}");
+            Some(Opened {
+                _stream: stream,
+                handle,
+                name,
+            })
+        }
+        Err(e) => {
+            log::error!("audio output unavailable on {name}: {e}");
+            None
+        }
+    }
 }
 
 impl Output for Player {
@@ -115,5 +157,33 @@ impl Output for Player {
 impl Default for Player {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::needs_reopen;
+
+    #[test]
+    fn opens_when_nothing_is_open() {
+        assert!(needs_reopen(None, Some("Speakers (FiiO Q1)")));
+        assert!(needs_reopen(None, None));
+    }
+
+    #[test]
+    fn reopens_when_the_default_changes() {
+        assert!(needs_reopen(
+            Some("Speakers (Jabra SPEAK 510 USB)"),
+            Some("Speakers (FiiO Q1)")
+        ));
+    }
+
+    #[test]
+    fn keeps_the_stream_when_the_default_is_unchanged_or_unknown() {
+        assert!(!needs_reopen(
+            Some("Speakers (FiiO Q1)"),
+            Some("Speakers (FiiO Q1)")
+        ));
+        assert!(!needs_reopen(Some("Speakers (FiiO Q1)"), None));
     }
 }
