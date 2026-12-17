@@ -43,6 +43,10 @@ impl Client {
         })
     }
 
+    pub fn set_speed(&mut self, speed: f32) {
+        self.speed = Provider::Elevenlabs.rounded_speed(speed);
+    }
+
     pub fn synthesize(&self, text: &str) -> Result<Pcm, String> {
         let resp = self
             .http

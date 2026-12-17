@@ -97,8 +97,13 @@ fn store(app: &AppHandle, state: &AppState, from: &str, new: Settings) -> Result
     }
 
     // Update in-memory copy.
-    if let Ok(mut g) = state.settings.lock() {
+    let old_speed = state.settings.lock().ok().map(|mut g| {
+        let old = g.speed;
         *g = new.clone();
+        old
+    });
+    if let Some(old) = old_speed {
+        crate::reader::speed_changed(app, old, new.speed);
     }
     // They are saved now, even if a shortcut below fails.
     let _ = app.emit(
@@ -250,6 +255,8 @@ pub struct ReadingState {
     pub position_ms: u64,
     /// Read by the System voice, which the popup offers only Stop for.
     pub system: bool,
+    /// A change of speed reaches this reading from its next chunk.
+    pub live_speed: bool,
 }
 
 /// Cheap enough to poll while the popup is open.
@@ -277,6 +284,7 @@ pub fn reading_state(state: State<AppState>) -> ReadingState {
         },
         position_ms: peek.map_or(0, |p| p.position.as_millis() as u64),
         system: provider == Provider::Local,
+        live_speed: provider.live_speed(),
     }
 }
 
