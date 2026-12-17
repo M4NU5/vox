@@ -107,6 +107,29 @@ impl Timeline {
         self.chunks.push(pcm);
     }
 
+    /// Chunks appended so far.
+    pub fn len(&self) -> usize {
+        self.chunks.len()
+    }
+
+    pub fn is_complete(&self) -> bool {
+        self.complete
+    }
+
+    /// Drop every chunk not yet heard, to be made again: all after the one
+    /// under the cursor, and that one too if none of it has played.
+    /// Returns how many were dropped.
+    pub fn drop_ahead(&mut self) -> usize {
+        let heard = usize::from(self.offset > 0);
+        let keep = (self.chunk + heard).min(self.chunks.len());
+        let dropped = self.chunks.len() - keep;
+        if dropped > 0 {
+            self.chunks.truncate(keep);
+            self.complete = false;
+        }
+        dropped
+    }
+
     /// Mark that every chunk has been appended.
     pub fn complete(&mut self) {
         self.complete = true;

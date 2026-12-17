@@ -145,6 +145,16 @@ impl Provider {
         }
     }
 
+    /// A change of speed reaches a reading already under way, from its next
+    /// chunk. Piper takes its speed when its process starts, and the system
+    /// voice has its own rate.
+    pub fn live_speed(self) -> bool {
+        matches!(
+            self,
+            Provider::Kokoro | Provider::Openai | Provider::Elevenlabs
+        )
+    }
+
     /// [`Provider::clamped_speed`], rounded to the slider's precision so a
     /// request carries 1.2 rather than f32 noise like 1.2000000476837158.
     pub fn rounded_speed(self, speed: f32) -> f64 {

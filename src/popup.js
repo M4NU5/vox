@@ -17,7 +17,7 @@ const hasKey = { openai: false, elevenlabs: false };
 const kokoro = { state: "", pct: null };
 const piper = { state: "", pct: null };
 // From reading_state: idle, starting, playing, paused or catching_up.
-let reading = { stage: "idle", position_ms: 0, system: false };
+let reading = { stage: "idle", position_ms: 0, system: false, live_speed: false };
 
 // The setting that holds each provider's voice. ElevenLabs has a Voice ID
 // instead, typed in Settings.
@@ -237,6 +237,9 @@ function renderHero() {
     hero.querySelector('[data-act="stop"]').title = tip("Stop", display(settings.stop_hotkey.trim()));
   }
   $("next-note").hidden = !active;
+  // Speed reaches Kokoro and the cloud voices mid-reading; voice never does.
+  const note = reading.live_speed ? "Voice changes apply to the next reading." : "Applies to the next reading.";
+  if ($("next-note").textContent !== note) $("next-note").textContent = note;
   // Say what changed, not each tick of the clock.
   const say = { idle: announced ? "Stopped reading" : "", starting: "Starting", playing: "Reading", paused: "Paused", catching_up: "Catching up" }[stage];
   if (say !== announced) $("announce").textContent = announced = say;

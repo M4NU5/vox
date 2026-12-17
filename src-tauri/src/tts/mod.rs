@@ -56,6 +56,16 @@ impl narrator::Engine for ChunkEngine {
         pcm
     }
 
+    fn set_speed(&mut self, speed: f32) {
+        match self {
+            ChunkEngine::Kokoro(e) => e.set_speed(speed),
+            ChunkEngine::Openai(c) => c.set_speed(speed),
+            ChunkEngine::Elevenlabs(c) => c.set_speed(speed),
+            // Piper takes its speed when it starts; the System voice has its own.
+            ChunkEngine::Piper(_) | ChunkEngine::Local(_) => {}
+        }
+    }
+
     /// Cloud requests can't be aborted, and Kokoro's are left to finish so
     /// the engine stays warm. Their result is discarded instead.
     fn interrupter(&self) -> Option<Interrupt> {

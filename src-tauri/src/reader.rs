@@ -251,6 +251,20 @@ pub fn read_selection(app: &AppHandle) {
     });
 }
 
+/// The speed setting changed from `old` to `new`: read the current reading
+/// at `new` from its next chunk, if its engine can and the change is one it
+/// hears. ElevenLabs, say, reads both 1.4 and 1.6 at 1.2.
+pub fn speed_changed(app: &AppHandle, old: f32, new: f32) {
+    let state: tauri::State<AppState> = app.state();
+    let provider = *state
+        .reading_provider
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if provider.live_speed() && provider.rounded_speed(old) != provider.rounded_speed(new) {
+        narrator(app).set_speed(new);
+    }
+}
+
 /// Pause or resume the current reading. Does nothing when idle.
 pub fn toggle_pause(app: &AppHandle) {
     narrator(app).toggle_pause();

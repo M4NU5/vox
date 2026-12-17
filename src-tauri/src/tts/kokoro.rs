@@ -148,6 +148,10 @@ impl Engine {
     }
 
     /// Speak `text`, marking its stages on read `trace`'s timing.
+    pub fn set_speed(&mut self, speed: f32) {
+        self.speed = Provider::Kokoro.rounded_speed(speed) as f32;
+    }
+
     pub fn synthesize(&mut self, text: &str, trace: TraceId) -> Result<Pcm, String> {
         let loaded = self.loaded.as_mut().expect("only taken on drop");
         let ready = loaded.client.ready().map(|_| ());
@@ -255,7 +259,7 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let reading = Reading::start(
             vec![long.to_string(); 3],
-            move |chunk| engine.synthesize(chunk, TraceId::NONE),
+            move |chunk: &str, _| engine.synthesize(chunk, TraceId::NONE),
             interrupt,
             move |_: &Reading, outcome| tx.send(outcome).unwrap(),
         );

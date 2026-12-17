@@ -22,6 +22,10 @@ pub trait Engine: Send + 'static {
     /// Speak `text`, marking its stages on read `trace`'s timing.
     fn synthesize(&mut self, text: &str, trace: TraceId) -> Result<Pcm, String>;
 
+    /// Read at `speed` from the next chunk on. Engines that can't change
+    /// speed mid-reading ignore it; see [`crate::settings::Provider::live_speed`].
+    fn set_speed(&mut self, _speed: f32) {}
+
     /// Something that interrupts a synthesis in progress, if the engine can.
     fn interrupter(&self) -> Option<Interrupt> {
         None
@@ -113,7 +117,10 @@ impl Narrator {
         let start = move || {
             let chunks = chunker::chunk(&text);
             latency::mark(trace, Stage::Chunk);
-            let synth = move |chunk: &str| {
+            let synth = move |chunk: &str, speed: Option<f32>| {
+                if let Some(speed) = speed {
+                    engine.set_speed(speed);
+                }
                 let pcm = engine.synthesize(chunk, trace);
                 latency::mark(trace, Stage::Decode);
                 pcm
@@ -207,6 +214,14 @@ impl Narrator {
                 pos.as_secs_f32(),
                 buffered.as_secs_f32()
             );
+        }
+    }
+
+    /// Read the current reading at `speed` from the chunk after the one
+    /// playing. Does nothing when idle.
+    pub fn set_speed(&self, speed: f32) {
+        if let Some(reading) = self.current() {
+            reading.set_speed(speed);
         }
     }
 

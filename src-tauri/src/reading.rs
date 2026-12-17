@@ -3,7 +3,8 @@
 //!
 //! States, as seen by the hotkeys: no reading (idle) -> Loading -> Playing <->
 //! Paused -> Finished (idle again). Stop moves any state to Finished and
-//! cancels synthesis that hasn't happened yet.
+//! cancels synthesis that hasn't happened yet. A change of speed re-makes
+//! the audio after the chunk playing now.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -27,11 +28,23 @@ pub enum Outcome {
 
 pub type Interrupt = Box<dyn FnOnce() + Send>;
 
+/// Turns one chunk into audio. The speed is `Some` when it changed since the
+/// last call: the engine reads at it from then on.
+pub trait Synth: FnMut(&str, Option<f32>) -> Result<Pcm, String> + Send + 'static {}
+impl<F: FnMut(&str, Option<f32>) -> Result<Pcm, String> + Send + 'static> Synth for F {}
+
 pub struct Reading {
     pub id: u64,
     pub shared: Arc<Shared>,
     cancelled: AtomicBool,
     interrupt: Mutex<Option<Interrupt>>,
+    /// A speed the worker hasn't passed to the engine yet.
+    speed: Mutex<Option<f32>>,
+    /// Bumped by each change of speed, under the timeline lock. A chunk
+    /// synthesised across a bump is at the old speed, so it's dropped.
+    respeeds: AtomicU64,
+    /// Synthesis failed, so no more audio will be made.
+    failed: AtomicBool,
 }
 
 impl Reading {
@@ -45,7 +58,7 @@ impl Reading {
         done: D,
     ) -> Arc<Reading>
     where
-        S: FnMut(&str) -> Result<Pcm, String> + Send + 'static,
+        S: Synth,
         D: FnOnce(&Reading, Outcome) + Send + 'static,
     {
         static NEXT_ID: AtomicU64 = AtomicU64::new(1);
@@ -54,6 +67,9 @@ impl Reading {
             shared: Shared::new(),
             cancelled: AtomicBool::new(false),
             interrupt: Mutex::new(interrupt),
+            speed: Mutex::new(None),
+            respeeds: AtomicU64::new(0),
+            failed: AtomicBool::new(false),
         });
         let r = reading.clone();
         std::thread::spawn(move || {
@@ -69,28 +85,37 @@ impl Reading {
         reading
     }
 
-    fn run<S>(&self, chunks: Vec<String>, mut synth: S) -> Outcome
-    where
-        S: FnMut(&str) -> Result<Pcm, String>,
-    {
+    fn run<S: Synth>(&self, chunks: Vec<String>, mut synth: S) -> Outcome {
         let started = Instant::now();
         log::info!("reading {}: {} chunks", self.id, chunks.len());
-        for (i, text) in chunks.iter().enumerate() {
-            if !self.wait_for_room() {
-                return Outcome::Stopped;
-            }
+        while let Some((i, respeeds)) = self.next_chunk(chunks.len()) {
+            let text = &chunks[i];
+            let speed = self.speed.lock().unwrap_or_else(|e| e.into_inner()).take();
             let t = Instant::now();
-            let result = synth(text);
+            let result = synth(text, speed);
             if self.is_cancelled() {
                 return Outcome::Stopped;
             }
+            // The speed changed while this chunk was made: make it again.
+            let stale = || self.respeeds.load(Ordering::SeqCst) != respeeds;
             match result {
                 Ok(pcm) => {
+                    let secs = pcm.duration().as_secs_f32();
+                    let kept = self.shared.with(|t| {
+                        let kept = !stale();
+                        if kept {
+                            t.push(pcm);
+                        }
+                        kept
+                    });
+                    if !kept {
+                        log::info!("reading {}: chunk {i} dropped for a new speed", self.id);
+                        continue;
+                    }
                     log::info!(
-                        "reading {}: chunk {i} ({} chars) -> {:.2}s audio in {} ms{}",
+                        "reading {}: chunk {i} ({} chars) -> {secs:.2}s audio in {} ms{}",
                         self.id,
                         text.chars().count(),
-                        pcm.duration().as_secs_f32(),
                         t.elapsed().as_millis(),
                         if i == 0 {
                             format!(", first audio after {} ms", started.elapsed().as_millis())
@@ -98,10 +123,20 @@ impl Reading {
                             String::new()
                         }
                     );
-                    self.shared.with(|t| t.push(pcm));
                 }
                 Err(e) => {
-                    self.shared.with(|t| t.complete());
+                    // Under the timeline lock, so a speed change can't undo it.
+                    let failed = self.shared.with(|t| {
+                        let failed = !stale();
+                        if failed {
+                            self.failed.store(true, Ordering::SeqCst);
+                            t.complete();
+                        }
+                        failed
+                    });
+                    if !failed {
+                        continue;
+                    }
                     // Stopped before the audio made so far ran out: whoever
                     // stopped it has moved on, so the failure is old news.
                     if !self.wait_until_finished() {
@@ -111,30 +146,43 @@ impl Reading {
                 }
             }
         }
-        self.shared.with(|t| t.complete());
-        if self.wait_until_finished() {
-            Outcome::Finished
-        } else {
+        if self.is_cancelled() {
             Outcome::Stopped
+        } else {
+            Outcome::Finished
         }
     }
 
-    /// Block until fewer than [`LOOKAHEAD`] chunks wait after the current one.
-    /// False if the reading ended meanwhile.
-    fn wait_for_room(&self) -> bool {
+    /// Block until there is room for another chunk: fewer than
+    /// [`LOOKAHEAD`] wait after the current one. Returns its index and the
+    /// speed changes so far, or `None` once the reading has ended. With every
+    /// chunk made, it marks the timeline complete and waits, since a change
+    /// of speed can drop chunks to make again.
+    fn next_chunk(&self, total: usize) -> Option<(usize, u64)> {
         let mut t = self
             .shared
             .timeline
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        while t.chunks_ahead() > LOOKAHEAD && t.state() != State::Finished && !self.is_cancelled() {
+        loop {
+            if t.state() == State::Finished || self.is_cancelled() {
+                return None;
+            }
+            let next = t.len();
+            if next >= total {
+                if !t.is_complete() {
+                    t.complete();
+                    self.shared.changed.notify_all();
+                }
+            } else if t.chunks_ahead() <= LOOKAHEAD {
+                return Some((next, self.respeeds.load(Ordering::SeqCst)));
+            }
             t = self
                 .shared
                 .changed
                 .wait(t)
                 .unwrap_or_else(|e| e.into_inner());
         }
-        t.state() != State::Finished && !self.is_cancelled()
     }
 
     /// Block until playback ends. True if it played out rather than stopped.
@@ -183,6 +231,26 @@ impl Reading {
             t.skip(SKIP, forward);
             (t.position(), t.buffered())
         })
+    }
+
+    /// Read at `speed` from the chunk after the one playing now: the audio
+    /// made ahead of it is dropped and made again. Does nothing once
+    /// synthesis has failed, as nothing would replace what is dropped.
+    pub fn set_speed(&self, speed: f32) {
+        *self.speed.lock().unwrap_or_else(|e| e.into_inner()) = Some(speed);
+        let dropped = self.shared.with(|t| {
+            // Checked under the timeline lock, which the worker holds to fail.
+            if self.failed.load(Ordering::SeqCst) {
+                return None;
+            }
+            self.respeeds.fetch_add(1, Ordering::SeqCst);
+            Some(t.drop_ahead())
+        });
+        let Some(dropped) = dropped else { return };
+        log::info!(
+            "reading {}: speed {speed}, {dropped} chunks to make again",
+            self.id
+        );
     }
 
     /// End the reading and cancel any synthesis not yet done.
@@ -312,13 +380,13 @@ mod tests {
         f()
     }
 
-    type Synth = Box<dyn FnMut(&str) -> Result<Pcm, String> + Send>;
+    type BoxedSynth = Box<dyn FnMut(&str, Option<f32>) -> Result<Pcm, String> + Send>;
 
     /// A fake engine that records which chunks it was asked for.
-    fn recording_synth() -> (Arc<Mutex<Vec<String>>>, Synth) {
+    fn recording_synth() -> (Arc<Mutex<Vec<String>>>, BoxedSynth) {
         let calls = Arc::new(Mutex::new(Vec::new()));
         let c = calls.clone();
-        let synth = move |text: &str| {
+        let synth = move |text: &str, _: Option<f32>| {
             c.lock().unwrap().push(text.to_string());
             Ok(clip())
         };
@@ -372,7 +440,7 @@ mod tests {
         let (release_tx, release_rx) = mpsc::channel::<()>();
         let calls = Arc::new(Mutex::new(0));
         let c = calls.clone();
-        let synth = move |_: &str| {
+        let synth = move |_: &str, _: Option<f32>| {
             *c.lock().unwrap() += 1;
             let _ = release_rx.recv();
             Ok(clip())
@@ -400,7 +468,7 @@ mod tests {
     #[test]
     fn a_failed_chunk_plays_what_exists_then_reports_the_error() {
         let mut n = 0;
-        let synth = move |_: &str| {
+        let synth = move |_: &str, _: Option<f32>| {
             n += 1;
             if n == 3 {
                 Err("network down".to_string())
@@ -423,7 +491,7 @@ mod tests {
     #[test]
     fn hotkey_states_follow_loading_playing_paused() {
         let (release_tx, release_rx) = mpsc::channel::<()>();
-        let synth = move |_: &str| {
+        let synth = move |_: &str, _: Option<f32>| {
             let _ = release_rx.recv();
             Ok(clip())
         };
@@ -449,7 +517,12 @@ mod tests {
             channels: 1,
         };
         let (rx, done) = done_channel();
-        let r = Reading::start(chunks(3), move |_: &str| Ok(long()), None, done);
+        let r = Reading::start(
+            chunks(3),
+            move |_: &str, _: Option<f32>| Ok(long()),
+            None,
+            done,
+        );
         assert!(eventually(
             || r.shared.with(|t| t.buffered()) == Duration::from_secs(12)
         ));
@@ -458,6 +531,101 @@ mod tests {
         assert_eq!(r.skip(false).0, Duration::from_secs(5));
         r.stop();
         assert_eq!(rx.recv_timeout(WAIT), Ok(Outcome::Stopped));
+    }
+
+    /// A fake engine that records each chunk with the speed it was read at.
+    type SpeedCalls = Arc<Mutex<Vec<(String, f32)>>>;
+
+    fn speed_synth(ms: usize) -> (SpeedCalls, BoxedSynth) {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let c = calls.clone();
+        let mut speed = 1.0;
+        let synth = move |text: &str, new: Option<f32>| {
+            speed = new.unwrap_or(speed);
+            c.lock().unwrap().push((text.to_string(), speed));
+            Ok(Pcm {
+                samples: vec![7; ms],
+                sample_rate: 1000,
+                channels: 1,
+            })
+        };
+        (calls, Box::new(synth))
+    }
+
+    #[test]
+    fn a_new_speed_remakes_the_chunks_after_the_one_playing() {
+        let (calls, synth) = speed_synth(100);
+        let (rx, done) = done_channel();
+        let r = Reading::start(chunks(6), synth, None, done);
+        assert!(eventually(|| calls.lock().unwrap().len() == LOOKAHEAD + 1));
+        // Halfway through chunk 0, chunks 1 and 2 are already made.
+        let mut src = TimelineSource::new(r.shared.clone());
+        src.by_ref().take(50).for_each(drop);
+        r.set_speed(1.6);
+        let played: Vec<i16> = src.filter(|&s| s != 0).collect();
+        assert_eq!(played.len(), 550, "chunk 0 kept, the rest played once");
+        assert_eq!(rx.recv_timeout(WAIT), Ok(Outcome::Finished));
+        let calls = calls.lock().unwrap();
+        let after: Vec<_> = calls.iter().skip(LOOKAHEAD + 1).cloned().collect();
+        let want: Vec<_> = (1..6).map(|i| (format!("chunk {i}"), 1.6)).collect();
+        assert_eq!(after, want, "chunks 1 on made again at the new speed");
+    }
+
+    #[test]
+    fn a_new_speed_after_every_chunk_is_made_makes_them_again() {
+        let (calls, synth) = speed_synth(100);
+        let (rx, done) = done_channel();
+        let r = Reading::start(chunks(2), synth, None, done);
+        assert!(eventually(|| r.shared.with(|t| t.is_complete())));
+        let mut src = TimelineSource::new(r.shared.clone());
+        src.by_ref().take(50).for_each(drop);
+        r.set_speed(2.0);
+        assert!(eventually(|| calls.lock().unwrap().len() == 3));
+        assert_eq!(calls.lock().unwrap()[2], ("chunk 1".to_string(), 2.0));
+        assert_eq!(src.filter(|&s| s != 0).count(), 150);
+        assert_eq!(rx.recv_timeout(WAIT), Ok(Outcome::Finished));
+    }
+
+    #[test]
+    fn a_chunk_made_across_a_speed_change_is_made_again() {
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let c = calls.clone();
+        let synth = move |text: &str, speed: Option<f32>| {
+            c.lock().unwrap().push((text.to_string(), speed));
+            let _ = release_rx.recv();
+            Ok(clip())
+        };
+        let (rx, done) = done_channel();
+        let r = Reading::start(chunks(1), synth, None, done);
+        assert!(eventually(|| calls.lock().unwrap().len() == 1));
+        r.set_speed(1.4);
+        drop(release_tx);
+        let played = TimelineSource::new(r.shared.clone())
+            .filter(|&s| s != 0)
+            .count();
+        assert_eq!(played, 100, "only the remade chunk plays");
+        assert_eq!(rx.recv_timeout(WAIT), Ok(Outcome::Finished));
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls[1], ("chunk 0".to_string(), Some(1.4)));
+    }
+
+    #[test]
+    fn a_new_speed_while_paused_before_any_sound_remakes_the_first_chunk() {
+        let (calls, synth) = speed_synth(100);
+        let (rx, done) = done_channel();
+        let r = Reading::start(chunks(2), synth, None, done);
+        assert_eq!(r.toggle_pause(), State::Paused);
+        assert!(eventually(|| calls.lock().unwrap().len() == 2));
+        r.set_speed(1.8);
+        assert!(eventually(|| calls.lock().unwrap().len() == 4));
+        assert_eq!(calls.lock().unwrap()[2], ("chunk 0".to_string(), 1.8));
+        r.toggle_pause();
+        let played = TimelineSource::new(r.shared.clone())
+            .filter(|&s| s != 0)
+            .count();
+        assert_eq!(played, 200);
+        assert_eq!(rx.recv_timeout(WAIT), Ok(Outcome::Finished));
     }
 
     fn idle_reading() -> Arc<Reading> {
@@ -507,7 +675,7 @@ mod tests {
     fn render_passage<O, S>(open: O)
     where
         O: FnOnce() -> S,
-        S: FnMut(&str) -> Result<Pcm, String> + Send + 'static,
+        S: Synth,
     {
         use rodio::Source;
         use std::io::Write;
@@ -520,8 +688,8 @@ mod tests {
         let mut engine = open();
         let ready = Arc::new(Mutex::new(Vec::new()));
         let r2 = ready.clone();
-        let synth = move |chunk: &str| {
-            let pcm = engine(chunk);
+        let synth = move |chunk: &str, speed: Option<f32>| {
+            let pcm = engine(chunk, speed);
             r2.lock().unwrap().push(started.elapsed());
             pcm
         };
@@ -600,7 +768,7 @@ mod tests {
             let exe = var("VOX_PIPER_EXE");
             let model = var("VOX_PIPER_MODEL");
             let mut engine = Engine::spawn(exe.as_ref(), model.as_ref(), 1.0).unwrap();
-            move |chunk: &str| engine.synthesize(chunk)
+            move |chunk: &str, _: Option<f32>| engine.synthesize(chunk)
         });
     }
 
@@ -615,7 +783,9 @@ mod tests {
             let speed = std::env::var("VOX_RENDER_SPEED").map_or(1.0, |s| s.parse().unwrap());
             let mut engine =
                 Engine::spawn(&engine_exe().unwrap(), model.as_ref(), "af_heart", speed).unwrap();
-            move |chunk: &str| engine.synthesize(chunk, crate::latency::TraceId::NONE)
+            move |chunk: &str, _: Option<f32>| {
+                engine.synthesize(chunk, crate::latency::TraceId::NONE)
+            }
         });
     }
 }
