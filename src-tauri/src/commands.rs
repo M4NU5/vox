@@ -166,12 +166,20 @@ pub struct PiperStatus {
     pub voice: bool,
 }
 
-/// The output devices connected now, for the Output picker.
+/// The output devices connected now, for the Output picker. Bounded: a
+/// stuck audio driver mustn't leave the window waiting.
 #[tauri::command]
-pub async fn list_output_devices() -> crate::player::OutputDevices {
-    tauri::async_runtime::spawn_blocking(crate::player::list_output_devices)
-        .await
-        .unwrap_or_default()
+pub async fn list_output_devices() -> Result<crate::player::OutputDevices, String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(crate::player::list_output_devices());
+    });
+    tauri::async_runtime::spawn_blocking(move || {
+        rx.recv_timeout(std::time::Duration::from_secs(3))
+            .map_err(|_| "listing audio devices timed out".to_string())?
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]

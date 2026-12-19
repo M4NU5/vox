@@ -31,8 +31,8 @@ const HINTS = {
 async function boot() {
   fillOptions($("kokoro-voice"), KOKORO_VOICES);
   fillOptions($("openai-voice"), OPENAI_VOICES);
+  refreshDevices(); // fills in when it comes; the settings don't wait for it
   try {
-    await refreshDevices();
     const s = await invoke("get_settings");
     applySettings(s);
     await refreshKeyStatus();
@@ -684,9 +684,11 @@ $("stop-btn").addEventListener("click", () => invoke("stop_playback"));
 // Output device: listed at boot and again whenever the window is focused,
 // so a headset plugged in since shows up.
 // ---------------------------------------------------------------------------
-let outputDevices = { default: null, devices: [] };
+let outputDevices = null; // null until listed
+let savedDevice = "";
 
 function showDevice(saved) {
+  savedDevice = saved;
   $("output-note").hidden = !fillDevices($("output-device"), outputDevices, saved);
 }
 
@@ -694,15 +696,14 @@ async function refreshDevices() {
   try {
     outputDevices = await invoke("list_output_devices");
   } catch (e) {
-    console.error("list_output_devices", e);
+    console.error("list_output_devices", e); // keep the last list
   }
-  // Before boot, the saved device isn't known yet; boot shows it.
-  if (loaded) showDevice($("output-device").value);
+  showDevice(savedDevice);
 }
 
 window.addEventListener("focus", refreshDevices);
-$("output-device").addEventListener("change", () => {
-  $("output-note").hidden = true;
+$("output-device").addEventListener("change", (e) => {
+  showDevice(e.target.value);
   save();
 });
 
@@ -732,6 +733,8 @@ function showSaved(s) {
   else $("local-voice").value = "";
   if (currentProvider === "piper") refreshPiperStatus();
   if (currentProvider === "kokoro") refreshKokoroStatus();
+  // The popup can pick a device plugged in since this list was made.
+  if (s.output_device && !outputDevices?.devices.includes(s.output_device)) refreshDevices();
 }
 
 boot();

@@ -37,7 +37,8 @@ impl Player {
         // chosen device, or Windows' default, has changed, or there was none,
         // it reopens, so a read always goes to the device it should.
         std::thread::spawn(move || {
-            let mut output = open_output(output_device(&chosen()));
+            let first = chosen();
+            let mut output = open_or_default(&first, output_device(&first));
             let mut current: Option<Sink> = None;
             while let Ok(cmd) = rx.recv() {
                 match cmd {
@@ -45,12 +46,13 @@ impl Player {
                         if let Some(s) = current.take() {
                             s.stop();
                         }
-                        let device = output_device(&chosen());
+                        let chosen = chosen();
+                        let device = output_device(&chosen);
                         let open_name = output.as_ref().map(|o| o.name.as_str());
                         if needs_reopen(open_name, device.as_ref().map(|(_, n)| n.as_str())) {
                             // Drop the old stream before opening the new one.
                             drop(output.take());
-                            output = open_output(device);
+                            output = open_or_default(&chosen, device);
                         }
                         let sink = output
                             .as_ref()
@@ -104,34 +106,45 @@ pub struct OutputDevices {
     pub devices: Vec<String>,
 }
 
+/// Whether a device can play. One mix-format query: cpal's own
+/// `output_devices()` probes every format of every device, which costs tens
+/// of milliseconds a device on Windows.
+fn plays(device: &cpal::Device) -> bool {
+    device.default_output_config().is_ok()
+}
+
 /// Lists the output devices connected now.
-pub fn list_output_devices() -> OutputDevices {
+pub fn list_output_devices() -> Result<OutputDevices, String> {
     let host = cpal::default_host();
     let default = host.default_output_device().and_then(|d| d.name().ok());
-    // Two devices with one name can't be told apart, so list it once.
-    let mut devices: Vec<String> = Vec::new();
-    for name in host
-        .output_devices()
-        .into_iter()
-        .flatten()
-        .filter_map(|d| d.name().ok())
-    {
-        if !devices.contains(&name) {
-            devices.push(name);
+    let all = host
+        .devices()
+        .map_err(|e| format!("list audio devices: {e}"))?;
+    let devices = unique(all.filter(plays).filter_map(|d| d.name().ok()));
+    Ok(OutputDevices { default, devices })
+}
+
+/// Names in order, each once: two devices with one name can't be told apart.
+fn unique(names: impl Iterator<Item = String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for name in names {
+        if !out.contains(&name) {
+            out.push(name);
         }
     }
-    OutputDevices { default, devices }
+    out
 }
 
 /// The device a read should play on: the one named `chosen` if it's
-/// connected, else the system's current default.
+/// connected, else the system's current default. Matched by Windows' display
+/// name, which changes if the device moves to another USB port.
 fn output_device(chosen: &str) -> Option<(cpal::Device, String)> {
     let host = cpal::default_host();
     if !chosen.is_empty() {
         let found = host
-            .output_devices()
+            .devices()
             .ok()
-            .and_then(|mut ds| ds.find(|d| d.name().is_ok_and(|n| n == chosen)));
+            .and_then(|mut ds| ds.find(|d| d.name().is_ok_and(|n| n == chosen) && plays(d)));
         match found {
             Some(device) => return Some((device, chosen.to_string())),
             None => log::warn!("{chosen} is not connected; using the default output"),
@@ -140,6 +153,19 @@ fn output_device(chosen: &str) -> Option<(cpal::Device, String)> {
     let device = host.default_output_device()?;
     let name = device.name().unwrap_or_default();
     Some((device, name))
+}
+
+/// Opens `device`. If that's the chosen device and it won't open (another
+/// app may hold it exclusively), opens the default instead. The next read
+/// tries the chosen device again.
+fn open_or_default(chosen: &str, device: Option<(cpal::Device, String)>) -> Option<Opened> {
+    let named = !chosen.is_empty() && device.as_ref().is_some_and(|(_, n)| n == chosen);
+    let opened = open_output(device);
+    if opened.is_none() && named {
+        log::warn!("{chosen} won't open; using the default output");
+        return open_output(output_device(""));
+    }
+    opened
 }
 
 /// Whether to reopen the output before a play. A failed device lookup keeps
@@ -196,7 +222,13 @@ impl Output for Player {
 
 #[cfg(test)]
 mod tests {
-    use super::needs_reopen;
+    use super::{needs_reopen, unique};
+
+    #[test]
+    fn lists_each_name_once_in_order() {
+        let names = ["Speakers", "Headset", "Speakers", "HDMI"].map(String::from);
+        assert_eq!(unique(names.into_iter()), ["Speakers", "Headset", "HDMI"]);
+    }
 
     #[test]
     fn opens_when_nothing_is_open() {

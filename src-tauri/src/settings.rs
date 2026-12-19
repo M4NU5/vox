@@ -60,7 +60,9 @@ pub struct Settings {
     /// Show the reading pill above the taskbar while reading. Windows only.
     pub show_pill: bool,
     /// Name of the audio output device to read on. Empty follows the system
-    /// default. If it isn't connected, reads go to the default.
+    /// default. If it isn't connected or won't open, reads go to the default.
+    /// Windows renames a device moved to another USB port, so it then shows
+    /// as not connected until picked again.
     pub output_device: String,
 
     // --- OpenAI ---
