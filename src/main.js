@@ -703,10 +703,8 @@ async function refreshDevices() {
 }
 
 window.addEventListener("focus", refreshDevices);
-$("output-device").addEventListener("change", (e) => {
-  showDevice(e.target.value);
-  save();
-});
+// The page-wide change listener saves it.
+$("output-device").addEventListener("change", (e) => showDevice(e.target.value));
 
 // External links via the OS browser.
 document.querySelectorAll("[data-open]").forEach((a) => {

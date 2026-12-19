@@ -141,13 +141,12 @@ fn unique(names: impl Iterator<Item = String>) -> Vec<String> {
 fn output_device(chosen: &str) -> Option<(cpal::Device, String)> {
     let host = cpal::default_host();
     if !chosen.is_empty() {
-        let found = host
-            .devices()
-            .ok()
-            .and_then(|mut ds| ds.find(|d| d.name().is_ok_and(|n| n == chosen) && plays(d)));
-        match found {
-            Some(device) => return Some((device, chosen.to_string())),
-            None => log::warn!("{chosen} is not connected; using the default output"),
+        match host.devices() {
+            Ok(mut ds) => match ds.find(|d| d.name().is_ok_and(|n| n == chosen) && plays(d)) {
+                Some(device) => return Some((device, chosen.to_string())),
+                None => log::warn!("{chosen} is not connected; using the default output"),
+            },
+            Err(e) => log::warn!("list audio devices: {e}; using the default output"),
         }
     }
     let device = host.default_output_device()?;

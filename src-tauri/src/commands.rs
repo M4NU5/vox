@@ -208,8 +208,9 @@ fn join_scan(slot: &'static Slot, run: fn() -> Listing, timeout: Duration) -> Li
             *current = Some(scan.clone());
             let worker = scan.clone();
             std::thread::spawn(move || {
-                /// Answers and frees the slot when the worker ends, even by
-                /// panicking, so the next call starts a fresh scan.
+                /// Frees the slot, then answers, when the worker ends (in
+                /// debug builds even by panicking; release aborts). Freed
+                /// first, so a call made after the answer starts a fresh scan.
                 struct Finish(&'static Slot, Arc<Scan>, Option<Listing>);
                 impl Drop for Finish {
                     fn drop(&mut self) {
@@ -217,9 +218,9 @@ fn join_scan(slot: &'static Slot, run: fn() -> Listing, timeout: Duration) -> Li
                             .2
                             .take()
                             .unwrap_or(Err("listing audio devices failed".into()));
+                        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = None;
                         *self.1.answer.lock().unwrap_or_else(|e| e.into_inner()) = Some(answer);
                         self.1.done.notify_all();
-                        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = None;
                     }
                 }
                 let mut finish = Finish(slot, worker, None);
