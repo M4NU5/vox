@@ -252,3 +252,28 @@ mod tests {
         assert!(!needs_reopen(Some("Speakers (FiiO Q1)"), None));
     }
 }
+
+/// Run on a machine with audio devices. Opens streams but plays nothing.
+#[cfg(test)]
+mod desktop_tests {
+    use super::{list_output_devices, open_or_default, output_device};
+
+    #[test]
+    #[ignore]
+    fn opens_each_listed_device_and_falls_back_for_a_missing_one() {
+        let list = list_output_devices().expect("list devices");
+        println!("default: {:?}", list.default);
+        assert!(!list.devices.is_empty(), "no output devices listed");
+        for name in &list.devices {
+            let device = output_device(name);
+            assert_eq!(
+                device.as_ref().map(|(_, n)| n.as_str()),
+                Some(name.as_str())
+            );
+            let opened = open_or_default(name, device).expect("open");
+            println!("opened {name} -> {}", opened.name);
+        }
+        let missing = output_device("No Such Device 123");
+        assert_eq!(missing.map(|(_, n)| n), list.default);
+    }
+}
