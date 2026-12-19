@@ -167,12 +167,20 @@ pub struct PiperStatus {
 }
 
 /// The output devices connected now, for the Output picker. Bounded: a
-/// stuck audio driver mustn't leave the window waiting.
+/// stuck audio driver mustn't leave the window waiting. One listing runs at
+/// a time, so a driver that hangs holds one thread, not one per refresh.
 #[tauri::command]
 pub async fn list_output_devices() -> Result<crate::player::OutputDevices, String> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static LISTING: AtomicBool = AtomicBool::new(false);
+    if LISTING.swap(true, Ordering::SeqCst) {
+        return Err("audio devices are still being listed".into());
+    }
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let _ = tx.send(crate::player::list_output_devices());
+        let devices = crate::player::list_output_devices();
+        LISTING.store(false, Ordering::SeqCst);
+        let _ = tx.send(devices);
     });
     tauri::async_runtime::spawn_blocking(move || {
         rx.recv_timeout(std::time::Duration::from_secs(3))

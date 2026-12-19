@@ -26,16 +26,21 @@ const VOICE_FIELD = { kokoro: "kokoro_voice", piper: "piper_voice", openai: "ope
 // Bumped by each change here and each one from Settings, so a refresh that
 // was already fetching doesn't put the older settings back.
 let settingsVersion = 0;
+let listings = 0; // only the latest listing's answer is used
 
 async function refresh() {
   // Listed each time it opens, so a headset plugged in since shows up.
   // The rest doesn't wait for it.
+  const n = ++listings;
   invoke("list_output_devices")
     .then((d) => {
+      if (n !== listings) return;
       outputDevices = d;
       if (settings) renderOutput();
     })
     .catch((e) => console.error("list_output_devices", e));
+  // A change still saving would otherwise come back as the old value.
+  await saving;
   const version = settingsVersion;
   const [s, keys] = await Promise.all([invoke("get_settings"), invoke("get_provider_status")]);
   if (version === settingsVersion) settings = s;

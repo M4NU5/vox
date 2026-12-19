@@ -686,6 +686,7 @@ $("stop-btn").addEventListener("click", () => invoke("stop_playback"));
 // ---------------------------------------------------------------------------
 let outputDevices = null; // null until listed
 let savedDevice = "";
+let listings = 0; // only the latest listing's answer is used
 
 function showDevice(saved) {
   savedDevice = saved;
@@ -693,8 +694,11 @@ function showDevice(saved) {
 }
 
 async function refreshDevices() {
+  const n = ++listings;
   try {
-    outputDevices = await invoke("list_output_devices");
+    const devices = await invoke("list_output_devices");
+    if (n !== listings) return;
+    outputDevices = devices;
   } catch (e) {
     console.error("list_output_devices", e); // keep the last list
   }
@@ -726,6 +730,7 @@ listen("settings-changed", (e) => {
 });
 
 function showSaved(s) {
+  const shown = savedDevice;
   applySettings(s);
   // Their lists load once in boot, so applySettings leaves them alone.
   keepSelected($("piper-voice"), s.piper_voice);
@@ -734,7 +739,8 @@ function showSaved(s) {
   if (currentProvider === "piper") refreshPiperStatus();
   if (currentProvider === "kokoro") refreshKokoroStatus();
   // The popup can pick a device plugged in since this list was made.
-  if (s.output_device && !outputDevices?.devices.includes(s.output_device)) refreshDevices();
+  const unknown = s.output_device && !outputDevices?.devices.includes(s.output_device);
+  if (unknown && s.output_device !== shown) refreshDevices();
 }
 
 boot();
