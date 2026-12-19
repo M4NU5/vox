@@ -686,7 +686,6 @@ $("stop-btn").addEventListener("click", () => invoke("stop_playback"));
 // ---------------------------------------------------------------------------
 let outputDevices = null; // null until listed
 let savedDevice = "";
-let listings = 0; // only the latest listing's answer is used
 
 function showDevice(saved) {
   savedDevice = saved;
@@ -694,11 +693,9 @@ function showDevice(saved) {
 }
 
 async function refreshDevices() {
-  const n = ++listings;
+  // Rust lists one at a time and refuses the rest, so answers can't cross.
   try {
-    const devices = await invoke("list_output_devices");
-    if (n !== listings) return;
-    outputDevices = devices;
+    outputDevices = await invoke("list_output_devices");
   } catch (e) {
     console.error("list_output_devices", e); // keep the last list
   }

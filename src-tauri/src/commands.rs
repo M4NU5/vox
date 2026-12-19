@@ -176,11 +176,17 @@ pub async fn list_output_devices() -> Result<crate::player::OutputDevices, Strin
     if LISTING.swap(true, Ordering::SeqCst) {
         return Err("audio devices are still being listed".into());
     }
+    /// Clears LISTING when the worker ends, even by panicking.
+    struct Done;
+    impl Drop for Done {
+        fn drop(&mut self) {
+            LISTING.store(false, Ordering::SeqCst);
+        }
+    }
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let devices = crate::player::list_output_devices();
-        LISTING.store(false, Ordering::SeqCst);
-        let _ = tx.send(devices);
+        let _done = Done;
+        let _ = tx.send(crate::player::list_output_devices());
     });
     tauri::async_runtime::spawn_blocking(move || {
         rx.recv_timeout(std::time::Duration::from_secs(3))
