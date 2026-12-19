@@ -166,6 +166,14 @@ pub struct PiperStatus {
     pub voice: bool,
 }
 
+/// The output devices connected now, for the Output picker.
+#[tauri::command]
+pub async fn list_output_devices() -> crate::player::OutputDevices {
+    tauri::async_runtime::spawn_blocking(crate::player::list_output_devices)
+        .await
+        .unwrap_or_default()
+}
+
 #[tauri::command]
 pub fn piper_status(voice: String) -> PiperStatus {
     let setup = Voice::new(Provider::Piper, &voice).setup();

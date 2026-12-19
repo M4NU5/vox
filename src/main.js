@@ -32,6 +32,7 @@ async function boot() {
   fillOptions($("kokoro-voice"), KOKORO_VOICES);
   fillOptions($("openai-voice"), OPENAI_VOICES);
   try {
+    await refreshDevices();
     const s = await invoke("get_settings");
     applySettings(s);
     await refreshKeyStatus();
@@ -68,6 +69,7 @@ function applySettings(s) {
   limitSpeeds(s.provider);
   $("restore-clipboard").checked = s.restore_clipboard;
   $("show-pill").checked = s.show_pill;
+  showDevice(s.output_device);
   $("launch-startup").checked = s.launch_at_startup;
 
   hotkeys.read = s.read_hotkey;
@@ -85,6 +87,7 @@ function gatherSettings() {
     read_tap_key: $("read-tap-key").value,
     restore_clipboard: $("restore-clipboard").checked,
     show_pill: $("show-pill").checked,
+    output_device: $("output-device").value,
     speed: currentSpeed(),
     launch_at_startup: $("launch-startup").checked,
     openai_model: $("openai-model").value,
@@ -676,6 +679,32 @@ $("test-btn").addEventListener("click", async () => {
 });
 
 $("stop-btn").addEventListener("click", () => invoke("stop_playback"));
+
+// ---------------------------------------------------------------------------
+// Output device: listed at boot and again whenever the window is focused,
+// so a headset plugged in since shows up.
+// ---------------------------------------------------------------------------
+let outputDevices = { default: null, devices: [] };
+
+function showDevice(saved) {
+  $("output-note").hidden = !fillDevices($("output-device"), outputDevices, saved);
+}
+
+async function refreshDevices() {
+  try {
+    outputDevices = await invoke("list_output_devices");
+  } catch (e) {
+    console.error("list_output_devices", e);
+  }
+  // Before boot, the saved device isn't known yet; boot shows it.
+  if (loaded) showDevice($("output-device").value);
+}
+
+window.addEventListener("focus", refreshDevices);
+$("output-device").addEventListener("change", () => {
+  $("output-note").hidden = true;
+  save();
+});
 
 // External links via the OS browser.
 document.querySelectorAll("[data-open]").forEach((a) => {

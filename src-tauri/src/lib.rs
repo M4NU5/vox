@@ -239,9 +239,17 @@ pub fn run() {
 
             // Load persisted settings and set up shared state.
             let loaded = settings::load();
+            let shared = Arc::new(Mutex::new(loaded.clone()));
+            let for_player = shared.clone();
+            let player = Player::new(move || {
+                for_player
+                    .lock()
+                    .map(|s| s.output_device.clone())
+                    .unwrap_or_default()
+            });
             let state = AppState {
-                settings: Arc::new(Mutex::new(loaded.clone())),
-                narrator: Narrator::new(Player::new(), reader::AppListener(handle.clone())),
+                settings: shared,
+                narrator: Narrator::new(player, reader::AppListener(handle.clone())),
                 reading_provider: Mutex::default(),
             };
             app.manage(state);
@@ -318,6 +326,7 @@ pub fn run() {
             commands::quit_app,
             commands::fit_popup,
             commands::hide_popup,
+            commands::list_output_devices,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Vox");

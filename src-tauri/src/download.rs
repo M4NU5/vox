@@ -157,7 +157,10 @@ fn voices_dir() -> Result<PathBuf, String> {
 /// `(model.onnx, model.onnx.json)` paths for a voice key.
 pub fn voice_files(key: &str) -> Result<(PathBuf, PathBuf), String> {
     let dir = voices_dir()?;
-    Ok((dir.join(format!("{key}.onnx")), dir.join(format!("{key}.onnx.json"))))
+    Ok((
+        dir.join(format!("{key}.onnx")),
+        dir.join(format!("{key}.onnx.json")),
+    ))
 }
 
 /// The Piper engine archive for this platform, and its SHA-256.
@@ -165,23 +168,38 @@ fn archive_name() -> Result<(&'static str, &'static str), String> {
     #[cfg(target_os = "windows")]
     {
         // No native Windows ARM64 build; the amd64 binary runs under emulation.
-        Ok(("piper_windows_amd64.zip", "f3c58906402b24f3a96d92145f58acba6d86c9b5db896d207f78dc80811efcea"))
+        Ok((
+            "piper_windows_amd64.zip",
+            "f3c58906402b24f3a96d92145f58acba6d86c9b5db896d207f78dc80811efcea",
+        ))
     }
     #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
     {
-        Ok(("piper_macos_x64.tar.gz", "ced85c0a3df13945b1e623b878a48fdc2854d5c485b4b67f62857cf551deaf8b"))
+        Ok((
+            "piper_macos_x64.tar.gz",
+            "ced85c0a3df13945b1e623b878a48fdc2854d5c485b4b67f62857cf551deaf8b",
+        ))
     }
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     {
-        Ok(("piper_macos_aarch64.tar.gz", "6b1eb03b3735946cb35216e063e7eebcc33a6bbf5dd96ec0217959bf1cdcb0cc"))
+        Ok((
+            "piper_macos_aarch64.tar.gz",
+            "6b1eb03b3735946cb35216e063e7eebcc33a6bbf5dd96ec0217959bf1cdcb0cc",
+        ))
     }
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     {
-        Ok(("piper_linux_x86_64.tar.gz", "a50cb45f355b7af1f6d758c1b360717877ba0a398cc8cbe6d2a7a3a26e225992"))
+        Ok((
+            "piper_linux_x86_64.tar.gz",
+            "a50cb45f355b7af1f6d758c1b360717877ba0a398cc8cbe6d2a7a3a26e225992",
+        ))
     }
     #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
     {
-        Ok(("piper_linux_aarch64.tar.gz", "fea0fd2d87c54dbc7078d0f878289f404bd4d6eea6e7444a77835d1537ab88eb"))
+        Ok((
+            "piper_linux_aarch64.tar.gz",
+            "fea0fd2d87c54dbc7078d0f878289f404bd4d6eea6e7444a77835d1537ab88eb",
+        ))
     }
     #[cfg(not(any(
         target_os = "windows",
@@ -279,7 +297,12 @@ fn download_file(
             let pct = downloaded * 100 / total.max(1);
             if pct != last_pct {
                 last_pct = pct;
-                emit(app, event, &format!("Downloading {label}… {pct}%"), Some(pct));
+                emit(
+                    app,
+                    event,
+                    &format!("Downloading {label}… {pct}%"),
+                    Some(pct),
+                );
             }
         }
     });
@@ -305,7 +328,9 @@ fn copy_checked(
     let mut copied: u64 = 0;
     let mut buf = [0u8; 65536];
     loop {
-        let n = from.read(&mut buf).map_err(|e| format!("read {label}: {e}"))?;
+        let n = from
+            .read(&mut buf)
+            .map_err(|e| format!("read {label}: {e}"))?;
         if n == 0 {
             break;
         }
@@ -348,7 +373,8 @@ fn extract_targz(archive: &Path, dest: &Path) -> Result<(), String> {
     let file = fs::File::open(archive).map_err(|e| e.to_string())?;
     let gz = flate2::read::GzDecoder::new(file);
     let mut tar = tar::Archive::new(gz);
-    tar.unpack(dest).map_err(|e| format!("extract engine: {e}"))?;
+    tar.unpack(dest)
+        .map_err(|e| format!("extract engine: {e}"))?;
     Ok(())
 }
 
@@ -413,8 +439,22 @@ pub fn ensure_voice(app: &AppHandle, key: &str) -> Result<PathBuf, String> {
     let base = voice_url(voice);
 
     emit(app, "hd-progress", "Downloading voice…", None);
-    download_file(app, "hd-progress", &format!("{base}.onnx"), &onnx, "voice", voice.onnx_sha256)?;
-    download_file(app, "hd-progress", &format!("{base}.onnx.json"), &json, "voice config", voice.json_sha256)?;
+    download_file(
+        app,
+        "hd-progress",
+        &format!("{base}.onnx"),
+        &onnx,
+        "voice",
+        voice.onnx_sha256,
+    )?;
+    download_file(
+        app,
+        "hd-progress",
+        &format!("{base}.onnx.json"),
+        &json,
+        "voice config",
+        voice.json_sha256,
+    )?;
     Ok(onnx)
 }
 
@@ -429,8 +469,14 @@ const KOKORO_SHA256: &str = "60703707bc05ccd48d60e1eb723f38b07d6e474795a0b6a588d
 /// What the engine needs from the archive. The Chinese lexicon and
 /// dictionaries are skipped.
 const KOKORO_FILES: &[&str] = &[
-    "model.onnx", "voices.bin", "tokens.txt", "lexicon-us-en.txt", "lexicon-gb-en.txt",
-    "LICENSE", "README.md", "espeak-ng-data/",
+    "model.onnx",
+    "voices.bin",
+    "tokens.txt",
+    "lexicon-us-en.txt",
+    "lexicon-gb-en.txt",
+    "LICENSE",
+    "README.md",
+    "espeak-ng-data/",
 ];
 
 /// One Kokoro download at a time: the settings button and a reading can
@@ -443,7 +489,9 @@ pub fn kokoro_model_dir() -> Result<PathBuf, String> {
 }
 
 pub fn kokoro_model_installed() -> bool {
-    kokoro_model_dir().map(|d| d.join("model.onnx").exists()).unwrap_or(false)
+    kokoro_model_dir()
+        .map(|d| d.join("model.onnx").exists())
+        .unwrap_or(false)
 }
 
 /// Ensure the Kokoro model is unpacked, downloading it if needed. Returns
@@ -461,8 +509,14 @@ pub fn ensure_kokoro_model(app: &AppHandle) -> Result<PathBuf, String> {
     // A data folder that can't be created fails here too, so the panel hears.
     let result = dir.and_then(|dir| download_kokoro(app, &dir).map(|()| dir));
     match &result {
-        Ok(_) => log::info!("Kokoro model downloaded in {} s", started.elapsed().as_secs()),
-        Err(e) => log::warn!("Kokoro model download failed: {}", crate::logging::loggable(e)),
+        Ok(_) => log::info!(
+            "Kokoro model downloaded in {} s",
+            started.elapsed().as_secs()
+        ),
+        Err(e) => log::warn!(
+            "Kokoro model download failed: {}",
+            crate::logging::loggable(e)
+        ),
     }
     let done = match &result {
         Ok(_) => json!({ "ok": true }),
@@ -477,7 +531,14 @@ fn download_kokoro(app: &AppHandle, dir: &Path) -> Result<(), String> {
     let archive = parent.join(format!("{KOKORO_MODEL}.tar.bz2"));
 
     emit(app, "kokoro-progress", "Downloading Kokoro model…", None);
-    download_file(app, "kokoro-progress", KOKORO_URL, &archive, "Kokoro model", KOKORO_SHA256)?;
+    download_file(
+        app,
+        "kokoro-progress",
+        KOKORO_URL,
+        &archive,
+        "Kokoro model",
+        KOKORO_SHA256,
+    )?;
 
     emit(app, "kokoro-progress", "Unpacking Kokoro model…", None);
     // Unpack beside the final folder, then rename, so a half-unpacked model
@@ -485,7 +546,8 @@ fn download_kokoro(app: &AppHandle, dir: &Path) -> Result<(), String> {
     let staging = parent.join(format!("{KOKORO_MODEL}.part"));
     let _ = fs::remove_dir_all(&staging);
     let unpacked = extract_kokoro(&archive, &staging).and_then(|()| {
-        fs::rename(staging.join(KOKORO_MODEL), dir).map_err(|e| format!("install Kokoro model: {e}"))
+        fs::rename(staging.join(KOKORO_MODEL), dir)
+            .map_err(|e| format!("install Kokoro model: {e}"))
     });
     let _ = fs::remove_dir_all(&staging);
     let _ = fs::remove_file(&archive);
@@ -498,13 +560,17 @@ fn extract_kokoro(archive: &Path, dest: &Path) -> Result<(), String> {
     let file = fs::File::open(archive).map_err(|e| e.to_string())?;
     let mut tar = tar::Archive::new(bzip2::read::BzDecoder::new(file));
     fs::create_dir_all(dest).map_err(|e| e.to_string())?;
-    let entries = tar.entries().map_err(|e| format!("read Kokoro archive: {e}"))?;
+    let entries = tar
+        .entries()
+        .map_err(|e| format!("read Kokoro archive: {e}"))?;
     for entry in entries {
         let mut entry = entry.map_err(|e| format!("read Kokoro archive: {e}"))?;
         let path = entry.path().map_err(|e| e.to_string())?.into_owned();
         if kokoro_wants(&path) {
             // unpack_in refuses paths that would land outside `dest`.
-            entry.unpack_in(dest).map_err(|e| format!("extract Kokoro model: {e}"))?;
+            entry
+                .unpack_in(dest)
+                .map_err(|e| format!("extract Kokoro model: {e}"))?;
         }
     }
     if !dest.join(KOKORO_MODEL).join("model.onnx").exists() {
@@ -515,7 +581,9 @@ fn extract_kokoro(archive: &Path, dest: &Path) -> Result<(), String> {
 
 /// Whether an archive path (`kokoro-multi-lang-v1_0/…`) is one we keep.
 fn kokoro_wants(path: &Path) -> bool {
-    let Ok(inside) = path.strip_prefix(KOKORO_MODEL) else { return false };
+    let Ok(inside) = path.strip_prefix(KOKORO_MODEL) else {
+        return false;
+    };
     let inside = inside.to_string_lossy().replace('\\', "/");
     KOKORO_FILES.iter().any(|f| match f.strip_suffix('/') {
         Some(dir) => inside == dir || inside.starts_with(f),
@@ -541,15 +609,27 @@ mod tests {
 
     #[test]
     fn copy_checked_rejects_a_changed_download() {
-        let err = copy_checked(&mut &b"voX"[..], &mut Vec::new(), "voice", VOX_SHA256, |_| {}).unwrap_err();
+        let err = copy_checked(
+            &mut &b"voX"[..],
+            &mut Vec::new(),
+            "voice",
+            VOX_SHA256,
+            |_| {},
+        )
+        .unwrap_err();
         assert!(err.contains("SHA-256 mismatch"), "{err}");
     }
 
     #[test]
     fn every_download_is_pinned() {
-        let is_sha256 = |h: &str| h.len() == 64 && h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+        let is_sha256 =
+            |h: &str| h.len() == 64 && h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
         for v in PIPER_VOICES {
-            assert!(is_sha256(v.onnx_sha256) && is_sha256(v.json_sha256), "{}", v.key);
+            assert!(
+                is_sha256(v.onnx_sha256) && is_sha256(v.json_sha256),
+                "{}",
+                v.key
+            );
         }
         assert!(is_sha256(KOKORO_SHA256));
         if let Ok((_, sha256)) = archive_name() {
@@ -584,9 +664,16 @@ mod tests {
             files.push((format!("{}.onnx", voice_url(v)), v.onnx_sha256));
             files.push((format!("{}.onnx.json", voice_url(v)), v.json_sha256));
         }
-        let client = reqwest::blocking::Client::builder().timeout(Duration::from_secs(1800)).build().unwrap();
+        let client = reqwest::blocking::Client::builder()
+            .timeout(Duration::from_secs(1800))
+            .build()
+            .unwrap();
         for (url, sha256) in files {
-            let mut resp = client.get(&url).send().and_then(|r| r.error_for_status()).unwrap();
+            let mut resp = client
+                .get(&url)
+                .send()
+                .and_then(|r| r.error_for_status())
+                .unwrap();
             copy_checked(&mut resp, &mut std::io::sink(), &url, sha256, |_| {}).unwrap();
         }
     }

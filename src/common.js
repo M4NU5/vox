@@ -44,6 +44,19 @@ function keepSelected(sel, selected) {
   }
 }
 
+// The Output picker: "System default (its name)", then each connected
+// device. A saved device that isn't connected keeps its option, marked,
+// so plugging it back in reads there again. Returns whether it's missing.
+function fillDevices(sel, list, saved) {
+  const def = list.default ? `System default — ${list.default}` : "System default";
+  sel.replaceChildren(new Option(def, ""));
+  for (const name of list.devices) sel.appendChild(new Option(name, name));
+  const missing = !!saved && !list.devices.includes(saved);
+  if (missing) sel.appendChild(new Option(`${saved} — not connected`, saved));
+  sel.value = saved || "";
+  return missing;
+}
+
 // Shortcuts are Tauri accelerators ("CmdOrControl+Alt+R").
 const KEY_NAMES = { CmdOrControl: isMac ? "Cmd" : "Ctrl", Super: isWindows ? "Win" : "Super", Up: "↑", Down: "↓", Left: "←", Right: "→" };
 const keyParts = (acc) => acc.split("+").filter(Boolean).map((k) => KEY_NAMES[k] || k);

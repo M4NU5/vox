@@ -24,12 +24,19 @@ let reading = { stage: "idle", position_ms: 0, system: false, live_speed: false 
 const VOICE_FIELD = { kokoro: "kokoro_voice", piper: "piper_voice", openai: "openai_voice", local: "local_voice" };
 
 async function refresh() {
-  const [s, keys] = await Promise.all([invoke("get_settings"), invoke("get_provider_status")]);
+  const [s, keys, devices] = await Promise.all([
+    invoke("get_settings"),
+    invoke("get_provider_status"),
+    // Listed each time it opens, so a headset plugged in since shows up.
+    invoke("list_output_devices").catch(() => outputDevices),
+  ]);
   settings = s;
+  outputDevices = devices;
   hasKey.openai = keys.has_openai;
   hasKey.elevenlabs = keys.has_elevenlabs;
   await refreshDownload();
   await renderVoice();
+  renderOutput();
   render();
 }
 
@@ -114,6 +121,23 @@ $("voice").addEventListener("change", (e) => {
 });
 
 // ---------------------------------------------------------------------------
+// Output device
+// ---------------------------------------------------------------------------
+let outputDevices = { default: null, devices: [] };
+
+function renderOutput() {
+  const sel = $("output");
+  $("output-note").hidden = !fillDevices(sel, outputDevices, settings.output_device);
+  sel.title = sel.selectedOptions[0]?.textContent || "";
+}
+
+$("output").addEventListener("change", (e) => {
+  $("output-note").hidden = true;
+  e.target.title = e.target.selectedOptions[0]?.textContent || "";
+  change({ output_device: e.target.value });
+});
+
+// ---------------------------------------------------------------------------
 // Speed
 // ---------------------------------------------------------------------------
 const speedRadios = () => document.querySelectorAll('input[name="speed"]');
@@ -144,6 +168,7 @@ function change(changes) {
       // Show what is stored, not what didn't save.
       settings = await invoke("get_settings").catch(() => settings);
       await renderVoice();
+      renderOutput();
       render();
     }
     if (changes.piper_voice) {
@@ -237,8 +262,8 @@ function renderHero() {
     hero.querySelector('[data-act="stop"]').title = tip("Stop", display(settings.stop_hotkey.trim()));
   }
   $("next-note").hidden = !active;
-  // Speed reaches Kokoro and the cloud voices mid-reading; voice never does.
-  const note = reading.live_speed ? "Voice changes apply to the next reading." : "Applies to the next reading.";
+  // Speed reaches Kokoro and the cloud voices mid-reading; voice and output never do.
+  const note = reading.live_speed ? "Voice and output changes apply to the next reading." : "Applies to the next reading.";
   if ($("next-note").textContent !== note) $("next-note").textContent = note;
   // Say what changed, not each tick of the clock.
   const say = { idle: announced ? "Stopped reading" : "", starting: "Starting", playing: "Reading", paused: "Paused", catching_up: "Catching up" }[stage];
@@ -350,6 +375,7 @@ listen("settings-changed", async (e) => {
   settings = e.payload.settings;
   await refreshDownload();
   await renderVoice();
+  renderOutput();
   render();
 });
 

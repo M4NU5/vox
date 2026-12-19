@@ -59,6 +59,9 @@ pub struct Settings {
     pub launch_at_startup: bool,
     /// Show the reading pill above the taskbar while reading. Windows only.
     pub show_pill: bool,
+    /// Name of the audio output device to read on. Empty follows the system
+    /// default. If it isn't connected, reads go to the default.
+    pub output_device: String,
 
     // --- OpenAI ---
     pub openai_model: String,
@@ -94,6 +97,7 @@ impl Default for Settings {
             speed: 1.0,
             launch_at_startup: false,
             show_pill: true,
+            output_device: String::new(),
             openai_model: "gpt-4o-mini-tts".into(),
             openai_voice: "alloy".into(),
             elevenlabs_model: "eleven_multilingual_v2".into(),

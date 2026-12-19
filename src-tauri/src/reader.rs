@@ -341,7 +341,7 @@ the halyards ringing against the masts.";
 
     fn narrator() -> &'static Arc<Narrator> {
         static NARRATOR: std::sync::OnceLock<Arc<Narrator>> = std::sync::OnceLock::new();
-        NARRATOR.get_or_init(|| Narrator::new(Player::new(), Counter))
+        NARRATOR.get_or_init(|| Narrator::new(Player::new(String::new), Counter))
     }
 
     /// One read of `text`, from the read key going down to the first sample

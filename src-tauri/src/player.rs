@@ -26,16 +26,18 @@ pub struct Player {
 }
 
 impl Player {
-    pub fn new() -> Self {
+    /// `chosen` gives the saved output device's name, or "" for the system
+    /// default. It's asked again before each play.
+    pub fn new(chosen: impl Fn() -> String + Send + 'static) -> Self {
         let (tx, rx) = mpsc::channel::<AudioCmd>();
 
         // Dedicated audio thread: the rodio OutputStream is not Send, so it must
         // live entirely on one thread. Commands arrive over the channel. The
-        // default device is opened up front, and each play checks it again:
-        // if Windows' default has changed, or there was none, it reopens, so a
-        // read always goes to the current default.
+        // device is opened up front, and each play checks it again: if the
+        // chosen device, or Windows' default, has changed, or there was none,
+        // it reopens, so a read always goes to the device it should.
         std::thread::spawn(move || {
-            let mut output = open_output(default_device());
+            let mut output = open_output(output_device(&chosen()));
             let mut current: Option<Sink> = None;
             while let Ok(cmd) = rx.recv() {
                 match cmd {
@@ -43,7 +45,7 @@ impl Player {
                         if let Some(s) = current.take() {
                             s.stop();
                         }
-                        let device = default_device();
+                        let device = output_device(&chosen());
                         let open_name = output.as_ref().map(|o| o.name.as_str());
                         if needs_reopen(open_name, device.as_ref().map(|(_, n)| n.as_str())) {
                             // Drop the old stream before opening the new one.
@@ -95,15 +97,53 @@ struct Opened {
     name: String,
 }
 
-/// The system's current default output device and its name.
-fn default_device() -> Option<(cpal::Device, String)> {
-    let device = cpal::default_host().default_output_device()?;
+/// The output devices to offer, by name, and the system default's name.
+#[derive(Debug, Clone, Default, serde::Serialize)]
+pub struct OutputDevices {
+    pub default: Option<String>,
+    pub devices: Vec<String>,
+}
+
+/// Lists the output devices connected now.
+pub fn list_output_devices() -> OutputDevices {
+    let host = cpal::default_host();
+    let default = host.default_output_device().and_then(|d| d.name().ok());
+    // Two devices with one name can't be told apart, so list it once.
+    let mut devices: Vec<String> = Vec::new();
+    for name in host
+        .output_devices()
+        .into_iter()
+        .flatten()
+        .filter_map(|d| d.name().ok())
+    {
+        if !devices.contains(&name) {
+            devices.push(name);
+        }
+    }
+    OutputDevices { default, devices }
+}
+
+/// The device a read should play on: the one named `chosen` if it's
+/// connected, else the system's current default.
+fn output_device(chosen: &str) -> Option<(cpal::Device, String)> {
+    let host = cpal::default_host();
+    if !chosen.is_empty() {
+        let found = host
+            .output_devices()
+            .ok()
+            .and_then(|mut ds| ds.find(|d| d.name().is_ok_and(|n| n == chosen)));
+        match found {
+            Some(device) => return Some((device, chosen.to_string())),
+            None => log::warn!("{chosen} is not connected; using the default output"),
+        }
+    }
+    let device = host.default_output_device()?;
     let name = device.name().unwrap_or_default();
     Some((device, name))
 }
 
-/// Whether to reopen the output before a play. A failed lookup of the
-/// default keeps whatever is open rather than dropping working audio.
+/// Whether to reopen the output before a play. A failed device lookup keeps
+/// whatever is open rather than dropping working audio.
 fn needs_reopen(open: Option<&str>, default: Option<&str>) -> bool {
     match (open, default) {
         (None, _) => true,
@@ -114,7 +154,7 @@ fn needs_reopen(open: Option<&str>, default: Option<&str>) -> bool {
 
 fn open_output(device: Option<(cpal::Device, String)>) -> Option<Opened> {
     let Some((device, name)) = device else {
-        log::error!("audio output unavailable: no default output device");
+        log::error!("audio output unavailable: no output device");
         return None;
     };
     match OutputStream::try_from_device(&device) {
@@ -151,12 +191,6 @@ impl Output for Player {
 
     fn stop(&self) {
         let _ = self.send(AudioCmd::Stop);
-    }
-}
-
-impl Default for Player {
-    fn default() -> Self {
-        Self::new()
     }
 }
 
