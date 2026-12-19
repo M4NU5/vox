@@ -159,6 +159,13 @@
           <section class="pg" role="tabpanel" id="pg-playback" aria-labelledby="tab-playback" hidden>
             <h2>Playback</h2>
             <div class="group">
+              <div class="row">
+                <div class="lab">
+                  <label for="output-device">Output</label>
+                  <small id="output-note" class="warn" hidden>Not connected. Reading on the default device.</small>
+                </div>
+                <div class="ctrls"><select id="output-device" aria-describedby="output-note"></select></div>
+              </div>
               <div class="row" id="speed-row">
                 <div class="lab">
                   <span id="speed-label">Speed</span>

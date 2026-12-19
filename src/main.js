@@ -31,6 +31,7 @@ const HINTS = {
 async function boot() {
   fillOptions($("kokoro-voice"), KOKORO_VOICES);
   fillOptions($("openai-voice"), OPENAI_VOICES);
+  refreshDevices(); // fills in when it comes; the settings don't wait for it
   try {
     const s = await invoke("get_settings");
     applySettings(s);
@@ -68,6 +69,7 @@ function applySettings(s) {
   limitSpeeds(s.provider);
   $("restore-clipboard").checked = s.restore_clipboard;
   $("show-pill").checked = s.show_pill;
+  showDevice(s.output_device);
   $("launch-startup").checked = s.launch_at_startup;
 
   hotkeys.read = s.read_hotkey;
@@ -85,6 +87,7 @@ function gatherSettings() {
     read_tap_key: $("read-tap-key").value,
     restore_clipboard: $("restore-clipboard").checked,
     show_pill: $("show-pill").checked,
+    output_device: $("output-device").value,
     speed: currentSpeed(),
     launch_at_startup: $("launch-startup").checked,
     openai_model: $("openai-model").value,
@@ -677,6 +680,32 @@ $("test-btn").addEventListener("click", async () => {
 
 $("stop-btn").addEventListener("click", () => invoke("stop_playback"));
 
+// ---------------------------------------------------------------------------
+// Output device: listed at boot and again whenever the window is focused,
+// so a headset plugged in since shows up.
+// ---------------------------------------------------------------------------
+let outputDevices = null; // null until listed
+let savedDevice = "";
+
+function showDevice(saved) {
+  savedDevice = saved;
+  $("output-note").hidden = !fillDevices($("output-device"), outputDevices, saved);
+}
+
+async function refreshDevices() {
+  // Calls made while a listing runs share its answer, so answers can't cross.
+  try {
+    outputDevices = await invoke("list_output_devices");
+  } catch (e) {
+    console.error("list_output_devices", e); // keep the last list
+  }
+  showDevice(savedDevice);
+}
+
+window.addEventListener("focus", refreshDevices);
+// The page-wide change listener saves it.
+$("output-device").addEventListener("change", (e) => showDevice(e.target.value));
+
 // External links via the OS browser.
 document.querySelectorAll("[data-open]").forEach((a) => {
   a.addEventListener("click", (e) => {
@@ -696,6 +725,7 @@ listen("settings-changed", (e) => {
 });
 
 function showSaved(s) {
+  const shown = savedDevice;
   applySettings(s);
   // Their lists load once in boot, so applySettings leaves them alone.
   keepSelected($("piper-voice"), s.piper_voice);
@@ -703,6 +733,9 @@ function showSaved(s) {
   else $("local-voice").value = "";
   if (currentProvider === "piper") refreshPiperStatus();
   if (currentProvider === "kokoro") refreshKokoroStatus();
+  // The popup can pick a device plugged in since this list was made.
+  const unknown = s.output_device && !outputDevices?.devices.includes(s.output_device);
+  if (unknown && s.output_device !== shown) refreshDevices();
 }
 
 boot();

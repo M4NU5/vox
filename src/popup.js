@@ -23,13 +23,35 @@ let reading = { stage: "idle", position_ms: 0, system: false, live_speed: false 
 // instead, typed in Settings.
 const VOICE_FIELD = { kokoro: "kokoro_voice", piper: "piper_voice", openai: "openai_voice", local: "local_voice" };
 
+// Bumped by each change here and each one from Settings, so a refresh that
+// was already fetching doesn't put the older settings back.
+let settingsVersion = 0;
+
 async function refresh() {
+  // Listed each time it opens, so a headset plugged in since shows up.
+  // The rest doesn't wait for it.
+  // Calls made while a listing runs share its answer, so answers can't cross.
+  invoke("list_output_devices")
+    .then((d) => {
+      outputDevices = d;
+      if (settings) renderOutput();
+    })
+    .catch((e) => console.error("list_output_devices", e));
+  // A change still saving would otherwise come back as the old value. Wait
+  // until no more are queued; one made after this bumps the version.
+  let pending;
+  do {
+    pending = saving;
+    await pending.catch(() => {});
+  } while (pending !== saving);
+  const version = settingsVersion;
   const [s, keys] = await Promise.all([invoke("get_settings"), invoke("get_provider_status")]);
-  settings = s;
+  if (version === settingsVersion) settings = s;
   hasKey.openai = keys.has_openai;
   hasKey.elevenlabs = keys.has_elevenlabs;
   await refreshDownload();
   await renderVoice();
+  renderOutput();
   render();
 }
 
@@ -114,6 +136,20 @@ $("voice").addEventListener("change", (e) => {
 });
 
 // ---------------------------------------------------------------------------
+// Output device
+// ---------------------------------------------------------------------------
+let outputDevices = null; // null until listed
+
+function renderOutput() {
+  $("output-note").hidden = !fillDevices($("output"), outputDevices, settings.output_device);
+}
+
+$("output").addEventListener("change", (e) => {
+  change({ output_device: e.target.value });
+  renderOutput();
+});
+
+// ---------------------------------------------------------------------------
 // Speed
 // ---------------------------------------------------------------------------
 const speedRadios = () => document.querySelectorAll('input[name="speed"]');
@@ -130,6 +166,7 @@ speedRadios().forEach((r) =>
 let saving = Promise.resolve();
 function change(changes) {
   if (!settings) return; // not loaded yet
+  settingsVersion++;
   Object.assign(settings, changes);
   $("save-error").hidden = true;
   saving = saving.then(async () => {
@@ -144,6 +181,7 @@ function change(changes) {
       // Show what is stored, not what didn't save.
       settings = await invoke("get_settings").catch(() => settings);
       await renderVoice();
+      renderOutput();
       render();
     }
     if (changes.piper_voice) {
@@ -237,8 +275,8 @@ function renderHero() {
     hero.querySelector('[data-act="stop"]').title = tip("Stop", display(settings.stop_hotkey.trim()));
   }
   $("next-note").hidden = !active;
-  // Speed reaches Kokoro and the cloud voices mid-reading; voice never does.
-  const note = reading.live_speed ? "Voice changes apply to the next reading." : "Applies to the next reading.";
+  // Speed reaches Kokoro and the cloud voices mid-reading; voice and output never do.
+  const note = reading.live_speed ? "Voice and output changes apply to the next reading." : "Applies to the next reading.";
   if ($("next-note").textContent !== note) $("next-note").textContent = note;
   // Say what changed, not each tick of the clock.
   const say = { idle: announced ? "Stopped reading" : "", starting: "Starting", playing: "Reading", paused: "Paused", catching_up: "Catching up" }[stage];
@@ -347,9 +385,11 @@ new ResizeObserver(() => {
 // The settings window changed something: show it here too.
 listen("settings-changed", async (e) => {
   if (e.payload.from === popup.label) return;
+  settingsVersion++;
   settings = e.payload.settings;
   await refreshDownload();
   await renderVoice();
+  renderOutput();
   render();
 });
 

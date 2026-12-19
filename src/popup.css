@@ -51,6 +51,8 @@ svg.seek text { fill: currentColor; }
 .qrow > :first-child { color: var(--muted); flex: none; }
 .qval { min-width: 0; display: flex; justify-content: flex-end; }
 .qval select { max-width: 220px; }
+/* Device names are long: the Output select takes what the row has left. */
+.qval select#output { max-width: 100%; }
 .voice-id { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pop .seg.speeds span { padding: 0 5px; font-size: 12px; height: 28px; display: grid; place-items: center; }
 .note { color: var(--muted); font-size: 12px; margin: 6px 0 0; }

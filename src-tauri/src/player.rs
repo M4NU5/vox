@@ -26,16 +26,19 @@ pub struct Player {
 }
 
 impl Player {
-    pub fn new() -> Self {
+    /// `chosen` gives the saved output device's name, or "" for the system
+    /// default. It's asked again before each play.
+    pub fn new(chosen: impl Fn() -> String + Send + 'static) -> Self {
         let (tx, rx) = mpsc::channel::<AudioCmd>();
 
         // Dedicated audio thread: the rodio OutputStream is not Send, so it must
         // live entirely on one thread. Commands arrive over the channel. The
-        // default device is opened up front, and each play checks it again:
-        // if Windows' default has changed, or there was none, it reopens, so a
-        // read always goes to the current default.
+        // device is opened up front, and each play checks it again: if the
+        // chosen device, or Windows' default, has changed, or there was none,
+        // it reopens, so a read always goes to the device it should.
         std::thread::spawn(move || {
-            let mut output = open_output(default_device());
+            let first = chosen();
+            let mut output = open_or_default(&first, output_device(&first));
             let mut current: Option<Sink> = None;
             while let Ok(cmd) = rx.recv() {
                 match cmd {
@@ -43,12 +46,13 @@ impl Player {
                         if let Some(s) = current.take() {
                             s.stop();
                         }
-                        let device = default_device();
+                        let chosen = chosen();
+                        let device = output_device(&chosen);
                         let open_name = output.as_ref().map(|o| o.name.as_str());
                         if needs_reopen(open_name, device.as_ref().map(|(_, n)| n.as_str())) {
                             // Drop the old stream before opening the new one.
                             drop(output.take());
-                            output = open_output(device);
+                            output = open_or_default(&chosen, device);
                         }
                         let sink = output
                             .as_ref()
@@ -95,15 +99,76 @@ struct Opened {
     name: String,
 }
 
-/// The system's current default output device and its name.
-fn default_device() -> Option<(cpal::Device, String)> {
-    let device = cpal::default_host().default_output_device()?;
+/// The output devices to offer, by name, and the system default's name.
+#[derive(Debug, Clone, Default, serde::Serialize)]
+pub struct OutputDevices {
+    pub default: Option<String>,
+    pub devices: Vec<String>,
+}
+
+/// Whether a device can play. One mix-format query: cpal's own
+/// `output_devices()` probes every format of every device, which costs tens
+/// of milliseconds a device on Windows.
+fn plays(device: &cpal::Device) -> bool {
+    device.default_output_config().is_ok()
+}
+
+/// Lists the output devices connected now.
+pub fn list_output_devices() -> Result<OutputDevices, String> {
+    let host = cpal::default_host();
+    let default = host.default_output_device().and_then(|d| d.name().ok());
+    let all = host
+        .devices()
+        .map_err(|e| format!("list audio devices: {e}"))?;
+    let devices = unique(all.filter(plays).filter_map(|d| d.name().ok()));
+    Ok(OutputDevices { default, devices })
+}
+
+/// Names in order, each once: two devices with one name can't be told apart.
+fn unique(names: impl Iterator<Item = String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for name in names {
+        if !out.contains(&name) {
+            out.push(name);
+        }
+    }
+    out
+}
+
+/// The device a read should play on: the one named `chosen` if it's
+/// connected, else the system's current default. Matched by Windows' display
+/// name, which changes if the device moves to another USB port.
+fn output_device(chosen: &str) -> Option<(cpal::Device, String)> {
+    let host = cpal::default_host();
+    if !chosen.is_empty() {
+        match host.devices() {
+            Ok(mut ds) => match ds.find(|d| d.name().is_ok_and(|n| n == chosen) && plays(d)) {
+                Some(device) => return Some((device, chosen.to_string())),
+                None => log::warn!("{chosen} is not connected; using the default output"),
+            },
+            Err(e) => log::warn!("list audio devices: {e}; using the default output"),
+        }
+    }
+    let device = host.default_output_device()?;
     let name = device.name().unwrap_or_default();
     Some((device, name))
 }
 
-/// Whether to reopen the output before a play. A failed lookup of the
-/// default keeps whatever is open rather than dropping working audio.
+/// Opens `device`. If that's the chosen device and it won't open (another
+/// app may hold it exclusively), opens the default instead. The next read
+/// tries the chosen device again.
+fn open_or_default(chosen: &str, device: Option<(cpal::Device, String)>) -> Option<Opened> {
+    let named = !chosen.is_empty() && device.as_ref().is_some_and(|(_, n)| n == chosen);
+    let opened = open_output(device);
+    if opened.is_none() && named {
+        log::warn!("{chosen} won't open; using the default output");
+        return open_output(output_device(""));
+    }
+    opened
+}
+
+/// Whether to reopen the output before a play. A failed device lookup keeps
+/// whatever is open rather than dropping working audio.
 fn needs_reopen(open: Option<&str>, default: Option<&str>) -> bool {
     match (open, default) {
         (None, _) => true,
@@ -114,7 +179,7 @@ fn needs_reopen(open: Option<&str>, default: Option<&str>) -> bool {
 
 fn open_output(device: Option<(cpal::Device, String)>) -> Option<Opened> {
     let Some((device, name)) = device else {
-        log::error!("audio output unavailable: no default output device");
+        log::error!("audio output unavailable: no output device");
         return None;
     };
     match OutputStream::try_from_device(&device) {
@@ -154,15 +219,15 @@ impl Output for Player {
     }
 }
 
-impl Default for Player {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::needs_reopen;
+    use super::{needs_reopen, unique};
+
+    #[test]
+    fn lists_each_name_once_in_order() {
+        let names = ["Speakers", "Headset", "Speakers", "HDMI"].map(String::from);
+        assert_eq!(unique(names.into_iter()), ["Speakers", "Headset", "HDMI"]);
+    }
 
     #[test]
     fn opens_when_nothing_is_open() {
@@ -185,5 +250,30 @@ mod tests {
             Some("Speakers (FiiO Q1)")
         ));
         assert!(!needs_reopen(Some("Speakers (FiiO Q1)"), None));
+    }
+}
+
+/// Run on a machine with audio devices. Opens streams but plays nothing.
+#[cfg(test)]
+mod desktop_tests {
+    use super::{list_output_devices, open_or_default, output_device};
+
+    #[test]
+    #[ignore]
+    fn opens_each_listed_device_and_falls_back_for_a_missing_one() {
+        let list = list_output_devices().expect("list devices");
+        println!("default: {:?}", list.default);
+        assert!(!list.devices.is_empty(), "no output devices listed");
+        for name in &list.devices {
+            let device = output_device(name);
+            assert_eq!(
+                device.as_ref().map(|(_, n)| n.as_str()),
+                Some(name.as_str())
+            );
+            let opened = open_or_default(name, device).expect("open");
+            println!("opened {name} -> {}", opened.name);
+        }
+        let missing = output_device("No Such Device 123");
+        assert_eq!(missing.map(|(_, n)| n), list.default);
     }
 }

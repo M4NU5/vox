@@ -44,6 +44,28 @@ function keepSelected(sel, selected) {
   }
 }
 
+// The Output picker: "System default — its name", then each connected
+// device. A saved device that isn't connected keeps its option, marked,
+// so plugging it back in reads there again. `list` is null until the
+// devices are known, and then nothing is marked. Returns whether the
+// saved device is missing.
+function fillDevices(sel, list, saved) {
+  const devices = list ? list.devices : [];
+  const missing = !!list && !!saved && !devices.includes(saved);
+  const opts = [[list?.default ? `System default — ${list.default}` : "System default", ""]];
+  for (const name of devices) opts.push([name, name]);
+  if (saved && !devices.includes(saved)) opts.push([missing ? `${saved} — not connected` : saved, saved]);
+  // Rebuilding a select the user has open would close it.
+  const key = JSON.stringify(opts);
+  if (sel.dataset.opts !== key) {
+    sel.replaceChildren(...opts.map(([text, value]) => new Option(text, value)));
+    sel.dataset.opts = key;
+  }
+  sel.value = saved || "";
+  sel.title = sel.selectedOptions[0]?.textContent || "";
+  return missing;
+}
+
 // Shortcuts are Tauri accelerators ("CmdOrControl+Alt+R").
 const KEY_NAMES = { CmdOrControl: isMac ? "Cmd" : "Ctrl", Super: isWindows ? "Win" : "Super", Up: "↑", Down: "↓", Left: "←", Right: "→" };
 const keyParts = (acc) => acc.split("+").filter(Boolean).map((k) => KEY_NAMES[k] || k);

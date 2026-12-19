@@ -2,6 +2,8 @@
 
 use serde::Serialize;
 use serde_json::{Map, Value};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
 use tauri::{AppHandle, Emitter, State, Window};
 use tauri_plugin_autostart::ManagerExt;
 
@@ -166,6 +168,77 @@ pub struct PiperStatus {
     pub voice: bool,
 }
 
+/// The output devices connected now, for the Output picker. Bounded: a
+/// stuck audio driver mustn't leave the window waiting.
+#[tauri::command]
+pub async fn list_output_devices() -> Result<crate::player::OutputDevices, String> {
+    static SCAN: Slot = Mutex::new(None);
+    tauri::async_runtime::spawn_blocking(|| {
+        join_scan(
+            &SCAN,
+            crate::player::list_output_devices,
+            Duration::from_secs(3),
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+type Listing = Result<crate::player::OutputDevices, String>;
+type Slot = Mutex<Option<Arc<Scan>>>;
+
+/// One device scan, and its answer once it has one.
+#[derive(Default)]
+struct Scan {
+    answer: Mutex<Option<Listing>>,
+    done: Condvar,
+}
+
+/// Waits up to `timeout` for the scan in `slot`, starting one if none is
+/// running. Callers that arrive while one runs share its answer, so both
+/// windows opening at once each get the list, and a driver that hangs holds
+/// one thread, not one per refresh.
+fn join_scan(slot: &'static Slot, run: fn() -> Listing, timeout: Duration) -> Listing {
+    let scan = {
+        let mut current = slot.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(scan) = current.as_ref() {
+            scan.clone()
+        } else {
+            let scan = Arc::new(Scan::default());
+            *current = Some(scan.clone());
+            let worker = scan.clone();
+            std::thread::spawn(move || {
+                /// Frees the slot, then answers, when the worker ends (in
+                /// debug builds even by panicking; release aborts). Freed
+                /// first, so a call made after the answer starts a fresh scan.
+                struct Finish(&'static Slot, Arc<Scan>, Option<Listing>);
+                impl Drop for Finish {
+                    fn drop(&mut self) {
+                        let answer = self
+                            .2
+                            .take()
+                            .unwrap_or(Err("listing audio devices failed".into()));
+                        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                        *self.1.answer.lock().unwrap_or_else(|e| e.into_inner()) = Some(answer);
+                        self.1.done.notify_all();
+                    }
+                }
+                let mut finish = Finish(slot, worker, None);
+                finish.2 = Some(run());
+            });
+            scan
+        }
+    };
+    let answer = scan.answer.lock().unwrap_or_else(|e| e.into_inner());
+    let (answer, _) = scan
+        .done
+        .wait_timeout_while(answer, timeout, |a| a.is_none())
+        .unwrap_or_else(|e| e.into_inner());
+    answer
+        .clone()
+        .unwrap_or_else(|| Err("listing audio devices timed out".into()))
+}
+
 #[tauri::command]
 pub fn piper_status(voice: String) -> PiperStatus {
     let setup = Voice::new(Provider::Piper, &voice).setup();
@@ -322,6 +395,46 @@ pub fn fit_popup(app: AppHandle, height: f64) {
 
 #[cfg(test)]
 mod tests {
+    use super::{join_scan, Listing, Slot};
+    use crate::player::OutputDevices;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Mutex;
+    use std::time::Duration;
+
+    #[test]
+    fn callers_during_a_scan_share_its_answer() {
+        static SLOT: Slot = Mutex::new(None);
+        static RUNS: AtomicUsize = AtomicUsize::new(0);
+        fn slow() -> Listing {
+            RUNS.fetch_add(1, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(100));
+            Ok(OutputDevices {
+                default: None,
+                devices: vec!["Headset".into()],
+            })
+        }
+        let a = std::thread::spawn(|| join_scan(&SLOT, slow, Duration::from_secs(2)));
+        let b = std::thread::spawn(|| join_scan(&SLOT, slow, Duration::from_secs(2)));
+        for t in [a, b] {
+            assert_eq!(t.join().unwrap().unwrap().devices, ["Headset"]);
+        }
+        assert_eq!(RUNS.load(Ordering::SeqCst), 1);
+        // The scan has ended, so the next call makes a fresh one.
+        join_scan(&SLOT, slow, Duration::from_secs(2)).unwrap();
+        assert_eq!(RUNS.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn a_stuck_scan_times_out_without_blocking_the_caller() {
+        static SLOT: Slot = Mutex::new(None);
+        fn stuck() -> Listing {
+            std::thread::sleep(Duration::from_millis(500));
+            Ok(OutputDevices::default())
+        }
+        let err = join_scan(&SLOT, stuck, Duration::from_millis(50)).unwrap_err();
+        assert!(err.contains("timed out"));
+    }
+
     use super::*;
     use serde_json::json;
 
