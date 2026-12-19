@@ -21,16 +21,8 @@ struct Legacy {
 }
 
 const LEGACY: &[Legacy] = &[
-    Legacy {
-        id: "dev.harshal.vox",
-        old_id: "dev.harshal.voxtray",
-        old_name: "Voxtray",
-    },
-    Legacy {
-        id: "dev.harshal.vox.dev",
-        old_id: "dev.harshal.voxtray.dev",
-        old_name: "Voxtray Dev",
-    },
+    Legacy { id: "dev.harshal.vox", old_id: "dev.harshal.voxtray", old_name: "Voxtray" },
+    Legacy { id: "dev.harshal.vox.dev", old_id: "dev.harshal.voxtray.dev", old_name: "Voxtray Dev" },
 ];
 
 /// Run before anything creates this build's folders. Returns what happened,
@@ -41,20 +33,11 @@ pub fn from_voxtray() -> Vec<String> {
         return report;
     };
     let config = settings::dirs_config_dir();
-    let had_config = config
-        .as_ref()
-        .is_some_and(|c| c.join(legacy.old_id).is_dir());
+    let had_config = config.as_ref().is_some_and(|c| c.join(legacy.old_id).is_dir());
 
     // On macOS both bases are the same folder; the second pass finds it gone.
-    for base in [config, crate::download::base_data_dir()]
-        .into_iter()
-        .flatten()
-    {
-        move_contents(
-            &base.join(legacy.old_id),
-            &base.join(legacy.id),
-            &mut report,
-        );
+    for base in [config, crate::download::base_data_dir()].into_iter().flatten() {
+        move_contents(&base.join(legacy.old_id), &base.join(legacy.id), &mut report);
     }
     if had_config {
         move_keys(legacy, &mut report);
@@ -66,9 +49,7 @@ pub fn from_voxtray() -> Vec<String> {
 /// Moves each entry of `old` into `new`, then removes `old` once it's empty.
 /// Never overwrites: an entry `new` already has stays in `old`.
 fn move_contents(old: &Path, new: &Path, report: &mut Vec<String>) {
-    let Ok(entries) = fs::read_dir(old) else {
-        return;
-    };
+    let Ok(entries) = fs::read_dir(old) else { return };
     if let Err(e) = fs::create_dir_all(new) {
         report.push(format!("could not create {}: {e}", new.display()));
         return;
@@ -101,15 +82,9 @@ fn move_contents(old: &Path, new: &Path, report: &mut Vec<String>) {
 /// the new one already has it, then deletes the old copy.
 fn move_keys(legacy: &Legacy, report: &mut Vec<String>) {
     for provider in [Provider::Openai, Provider::Elevenlabs] {
-        let Some(account) = provider.key_account() else {
-            continue;
-        };
-        let Ok(old) = keyring::Entry::new(legacy.old_id, account) else {
-            continue;
-        };
-        let Ok(key) = old.get_password() else {
-            continue;
-        };
+        let Some(account) = provider.key_account() else { continue };
+        let Ok(old) = keyring::Entry::new(legacy.old_id, account) else { continue };
+        let Ok(key) = old.get_password() else { continue };
         if settings::get_api_key(provider).is_none() {
             if let Err(e) = settings::set_api_key(provider, &key) {
                 report.push(format!("could not move {account}: {e}"));
@@ -134,10 +109,7 @@ fn remove_login_item(legacy: &Legacy, report: &mut Vec<String>) {
     if old.is_enabled().unwrap_or(false) {
         match old.disable() {
             Ok(()) => report.push(format!("removed the {} login item", legacy.old_name)),
-            Err(e) => report.push(format!(
-                "could not remove the {} login item: {e}",
-                legacy.old_name
-            )),
+            Err(e) => report.push(format!("could not remove the {} login item: {e}", legacy.old_name)),
         }
     }
 }
@@ -168,10 +140,7 @@ mod tests {
 
         assert!(!old.exists());
         assert_eq!(fs::read_to_string(new.join("settings.json")).unwrap(), "{}");
-        assert_eq!(
-            fs::read_to_string(new.join("kokoro/model.onnx")).unwrap(),
-            "m"
-        );
+        assert_eq!(fs::read_to_string(new.join("kokoro/model.onnx")).unwrap(), "m");
         assert!(!new.join("voxtray.log").exists());
         assert!(!new.join("EBWebView/Default").exists());
         assert_eq!(report.len(), 2, "{report:?}");
@@ -189,14 +158,8 @@ mod tests {
 
         move_contents(&old, &new, &mut Vec::new());
 
-        assert_eq!(
-            fs::read_to_string(new.join("settings.json")).unwrap(),
-            "new"
-        );
-        assert_eq!(
-            fs::read_to_string(old.join("settings.json")).unwrap(),
-            "old"
-        );
+        assert_eq!(fs::read_to_string(new.join("settings.json")).unwrap(), "new");
+        assert_eq!(fs::read_to_string(old.join("settings.json")).unwrap(), "old");
         fs::remove_dir_all(&root).unwrap();
     }
 
