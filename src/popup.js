@@ -30,7 +30,7 @@ let settingsVersion = 0;
 async function refresh() {
   // Listed each time it opens, so a headset plugged in since shows up.
   // The rest doesn't wait for it.
-  // Rust lists one at a time and refuses the rest, so answers can't cross.
+  // Calls made while a listing runs share its answer, so answers can't cross.
   invoke("list_output_devices")
     .then((d) => {
       outputDevices = d;

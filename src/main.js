@@ -693,7 +693,7 @@ function showDevice(saved) {
 }
 
 async function refreshDevices() {
-  // Rust lists one at a time and refuses the rest, so answers can't cross.
+  // Calls made while a listing runs share its answer, so answers can't cross.
   try {
     outputDevices = await invoke("list_output_devices");
   } catch (e) {
